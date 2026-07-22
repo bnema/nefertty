@@ -23,6 +23,22 @@ type Snapshot struct {
 	monitors []Monitor
 }
 
+// Revision identifies this snapshot version. Revision monotonicity belongs to P02.
+func (s *Snapshot) Revision() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.revision
+}
+
+// Monitors returns a copy of the monitor slice.
+func (s *Snapshot) Monitors() []Monitor {
+	if s == nil {
+		return nil
+	}
+	return append([]Monitor(nil), s.monitors...)
+}
+
 // Monitor groups screens under one logical output.
 type Monitor struct {
 	id                ObjectID

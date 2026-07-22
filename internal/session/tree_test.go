@@ -109,3 +109,54 @@ func TestOutputBindingHintAllowsNoFingerprint(t *testing.T) {
 		t.Errorf("connector = %q, want DP-1", got)
 	}
 }
+
+func TestCanonicalSnapshotQueries(t *testing.T) {
+	ratio, err := session.NewSplitRatio(5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := session.NewShellNode(5, 50)
+	second := session.NewShellNode(6, 60)
+	root := session.NewSplitNode(4, session.AxisHorizontal, ratio, first, second)
+	monitor := session.NewMonitor(1, []session.Screen{
+		session.NewScreen(2, root, 6),
+		session.NewScreen(3, nil, 0),
+	}, 2, nil)
+	snapshot, err := session.NewSnapshot(7, []session.Monitor{monitor})
+	if err != nil {
+		t.Fatalf("NewSnapshot: %v", err)
+	}
+	if got := snapshot.Revision(); got != 7 {
+		t.Errorf("Revision() = %d, want 7", got)
+	}
+	monitors := snapshot.Monitors()
+	monitors[0] = session.NewMonitor(99, nil, 0, nil)
+	if got := snapshot.Monitors()[0].ID(); got != 1 {
+		t.Errorf("Monitors slice aliases snapshot: %d", got)
+	}
+	if got, ok := snapshot.FindNode(6); !ok || got.ID() != 6 {
+		t.Errorf("FindNode(6) = %v, %t", got, ok)
+	}
+	if got, ok := snapshot.FindNode(99); ok || got != nil {
+		t.Errorf("FindNode(99) = %v, %t", got, ok)
+	}
+	if got, ok := snapshot.FindNode(1); ok || got != nil {
+		t.Errorf("FindNode monitor ID = %v, %t", got, ok)
+	}
+	if got, ok := snapshot.FindNode(2); ok || got != nil {
+		t.Errorf("FindNode screen ID = %v, %t", got, ok)
+	}
+	if got, ok := snapshot.FindParent(6); !ok || got.ID() != 4 {
+		t.Errorf("FindParent(6) = %v, %t", got, ok)
+	}
+	if got, ok := snapshot.FindParent(4); ok || got != nil {
+		t.Errorf("FindParent(root) = %v, %t", got, ok)
+	}
+	leaves := snapshot.LeavesDepthFirst()
+	if len(leaves) != 2 || leaves[0].ID() != 5 || leaves[1].ID() != 6 {
+		t.Errorf("LeavesDepthFirst() = %#v, want [5 6]", leaves)
+	}
+	if again := snapshot.LeavesDepthFirst(); len(again) != 2 || again[0].ID() != 5 || again[1].ID() != 6 {
+		t.Errorf("queries mutated snapshot: %#v", again)
+	}
+}
