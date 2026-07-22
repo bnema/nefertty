@@ -7,7 +7,7 @@ NeferTTY is the Go terminal compositor product built on NeferWL. The repository 
 The local development module resolves NeferWL from the neighboring `../neferwl` checkout. No repository-wide Go workspace is required.
 
 ```sh
-CGO_ENABLED=0 go test ./...
+make check
 ```
 
 The active product specification and stacked roadmap live in the Obsidian project documentation under `projects/nefertty/`.
