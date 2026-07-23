@@ -64,6 +64,10 @@ func (s *boltSessionStore) Commit(req ports.CommitRequest) error {
 	}
 	var callbackErr error
 	err = s.db.Update(func(tx *bbolt.Tx) error { callbackErr = s.commitTx(tx, req, prepared); return callbackErr })
+	return mapCommitUpdateError(callbackErr, err)
+}
+
+func mapCommitUpdateError(callbackErr, updateErr error) error {
 	if callbackErr != nil {
 		if errors.Is(callbackErr, bbolterrors.ErrMaxSizeReached) {
 			return ports.NewError(ports.LimitExceeded, callbackErr)
@@ -73,11 +77,11 @@ func (s *boltSessionStore) Commit(req ports.CommitRequest) error {
 		}
 		return ports.NewError(ports.StorageIO, callbackErr)
 	}
-	if errors.Is(err, bbolterrors.ErrMaxSizeReached) {
-		return ports.NewError(ports.LimitExceeded, err)
+	if errors.Is(updateErr, bbolterrors.ErrMaxSizeReached) {
+		return ports.NewError(ports.LimitExceeded, updateErr)
 	}
-	if err != nil {
-		return ports.NewError(ports.StorageCommitUncertain, err)
+	if updateErr != nil {
+		return ports.NewError(ports.StorageCommitUncertain, updateErr)
 	}
 	return nil
 }
@@ -115,7 +119,7 @@ func (s *boltSessionStore) commitTx(tx *bbolt.Tx, req ports.CommitRequest, prepa
 		}
 		count++
 		total += len(item.key) + len(item.value)
-		if count > maxOutboxEntries || total > maxOutboxBytes {
+		if !outboxWithinLimits(count, total) {
 			return ports.NewError(ports.LimitExceeded, nil)
 		}
 		last = item.key
@@ -134,6 +138,11 @@ func (s *boltSessionStore) commitTx(tx *bbolt.Tx, req ports.CommitRequest, prepa
 	_, _, err = validateTransaction(tx)
 	return err
 }
+
+func outboxWithinLimits(count, totalBytes int) bool {
+	return count <= maxOutboxEntries && totalBytes <= maxOutboxBytes
+}
+
 func bytesCompare(a, b []byte) int {
 	for i := 0; i < len(a) && i < len(b); i++ {
 		if a[i] < b[i] {

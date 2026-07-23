@@ -2,10 +2,12 @@ package adapters
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/bnema/nefertty/internal/domain"
@@ -355,28 +357,53 @@ func TestStartupPathOwnerMatrix(t *testing.T) {
 		want    ports.ErrorCode
 	}{
 		{name: "runtime owned by another user", arrange: func(t *testing.T, runtime string) {
-			mustDB(t, os.Chown(runtime, 65534, 65534))
+			chownToDifferentUID(t, runtime)
 		}, want: ports.RuntimeDirUnavailable},
 		{name: "session directory owned by another user", arrange: func(t *testing.T, runtime string) {
 			mustDB(t, os.Mkdir(filepath.Join(runtime, "nefertty"), 0o700))
-			mustDB(t, os.Chown(filepath.Join(runtime, "nefertty"), 65534, 65534))
+			chownToDifferentUID(t, filepath.Join(runtime, "nefertty"))
+		}, want: ports.UnsafePath},
+		{name: "database owned by another user", arrange: func(t *testing.T, runtime string) {
+			chownToDifferentUID(t, initializeSchemaDB(t, runtime))
 		}, want: ports.UnsafePath},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if os.Geteuid() != 0 {
-				t.Skip("changing file ownership requires privilege")
-			}
 			runtime := newTmpfsRuntime(t)
 			tt.arrange(t, runtime)
 			t.Setenv("XDG_RUNTIME_DIR", runtime)
 			store, err := OpenSessionStore()
 			if store != nil {
 				_ = store.Close()
+				t.Fatal("OpenSessionStore returned a usable store for a wrong-owner path")
 			}
 			requireStoreCode(t, err, tt.want)
 		})
 	}
+}
+
+func chownToDifferentUID(t *testing.T, path string) {
+	t.Helper()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("%s has unsupported stat metadata", path)
+	}
+	uid := 65534
+	if uid == os.Geteuid() {
+		uid = 65533
+	}
+	if err = os.Chown(path, uid, int(stat.Gid)); err != nil {
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+			t.Skipf("cannot chown %s to different UID %d: %v", path, uid, err)
+		}
+		t.Fatalf("chown %s to different UID %d: %v", path, uid, err)
+	}
+	t.Cleanup(func() { _ = os.Chown(path, int(stat.Uid), int(stat.Gid)) })
 }
 
 func TestStartupTxCheckCorruption(t *testing.T) {

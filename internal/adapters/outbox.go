@@ -48,6 +48,10 @@ func (s *boltSessionStore) AckHead(id domain.IntentID) error {
 	if errors.Is(callbackErr, errAckAlreadyApplied) {
 		return nil
 	}
+	return mapAckUpdateError(callbackErr, err)
+}
+
+func mapAckUpdateError(callbackErr, updateErr error) error {
 	if callbackErr != nil {
 		if errors.Is(callbackErr, bbolterrors.ErrMaxSizeReached) {
 			return ports.NewError(ports.LimitExceeded, callbackErr)
@@ -57,11 +61,11 @@ func (s *boltSessionStore) AckHead(id domain.IntentID) error {
 		}
 		return ports.NewError(ports.StorageIO, callbackErr)
 	}
-	if errors.Is(err, bbolterrors.ErrMaxSizeReached) {
-		return ports.NewError(ports.LimitExceeded, err)
+	if errors.Is(updateErr, bbolterrors.ErrMaxSizeReached) {
+		return ports.NewError(ports.LimitExceeded, updateErr)
 	}
-	if err != nil {
-		return ports.NewError(ports.StorageCommitUncertain, err)
+	if updateErr != nil {
+		return ports.NewError(ports.StorageCommitUncertain, updateErr)
 	}
 	return nil
 }

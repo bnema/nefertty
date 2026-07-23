@@ -26,21 +26,7 @@ func OpenSessionStore() (ports.SessionStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	options := &bbolt.Options{Timeout: time.Second, NoSync: false, NoGrowSync: false, MaxSize: maxDatabaseSize}
-	options.OpenFile = func(_ string, flags int, mode os.FileMode) (*os.File, error) {
-		file, openErr := openDatabaseAt(dirFD, created, flags, mode)
-		if openErr != nil {
-			return nil, openErr
-		}
-		statErr := validatePhysicalDatabase(file, created)
-		if statErr != nil {
-			if closeErr := file.Close(); closeErr != nil {
-				statErr = errors.Join(statErr, closeErr)
-			}
-			return nil, statErr
-		}
-		return file, nil
-	}
+	options := newSessionStoreOptions(dirFD, created)
 	db, openErr := bbolt.Open("session.db", 0o600, options)
 	closeErr := unix.Close(dirFD)
 	if openErr != nil {
@@ -71,6 +57,25 @@ func OpenSessionStore() (ports.SessionStore, error) {
 		return nil, closeDatabaseAfterError(db, err)
 	}
 	return store, nil
+}
+
+func newSessionStoreOptions(dirFD int, created bool) *bbolt.Options {
+	options := &bbolt.Options{Timeout: time.Second, NoSync: false, NoGrowSync: false, MaxSize: maxDatabaseSize}
+	options.OpenFile = func(_ string, flags int, mode os.FileMode) (*os.File, error) {
+		file, openErr := openDatabaseAt(dirFD, created, flags, mode)
+		if openErr != nil {
+			return nil, openErr
+		}
+		statErr := validatePhysicalDatabase(file, created)
+		if statErr != nil {
+			if closeErr := file.Close(); closeErr != nil {
+				statErr = errors.Join(statErr, closeErr)
+			}
+			return nil, statErr
+		}
+		return file, nil
+	}
+	return options
 }
 
 func validatePhysicalDatabase(file *os.File, created bool) error {
