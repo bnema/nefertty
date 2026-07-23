@@ -86,7 +86,10 @@ func TestReduceProtocolMatrix(t *testing.T) {
 			return valid(0), NewIDAllocator(3), VersionedCommand{}
 		}, code: ReduceInvalidCommand},
 		{name: "revision max rejects valid no-op", build: func() (*Snapshot, IDAllocator, VersionedCommand) {
-			command, _ := NewActivateScreen(1, 2)
+			command, err := NewActivateScreen(1, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
 			return valid(math.MaxUint64), NewIDAllocator(3), VersionedCommand{ExpectedRevision: math.MaxUint64, Command: command}
 		}, code: ReduceRevisionExhausted},
 		{name: "partial allocation exhaustion does not escape", build: func() (*Snapshot, IDAllocator, VersionedCommand) {

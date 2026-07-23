@@ -27,7 +27,10 @@ func TestReduceLifecycleMatrix(t *testing.T) {
 		}},
 		{name: "create screen appends without activating", check: func(t *testing.T) {
 			snapshot := mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, nil, 0)}, 2, nil)})
-			command, _ := NewCreateScreen(1)
+			command, err := NewCreateScreen(1)
+			if err != nil {
+				t.Fatal(err)
+			}
 			got, err := Reduce(snapshot, NewIDAllocator(3), VersionedCommand{Command: command})
 			if err != nil {
 				t.Fatal(err)
@@ -39,19 +42,28 @@ func TestReduceLifecycleMatrix(t *testing.T) {
 		}},
 		{name: "missing target precedes allocator exhaustion", check: func(t *testing.T) {
 			snapshot := mustSnapshot(t, 0, nil)
-			command, _ := NewCreateScreen(99)
-			_, err := Reduce(snapshot, NewIDAllocator(0), VersionedCommand{Command: command})
+			command, err := NewCreateScreen(99)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Reduce(snapshot, NewIDAllocator(0), VersionedCommand{Command: command})
 			requireReduceCode(t, err, ReduceNotFound)
 		}},
 		{name: "activate enforces ownership", check: func(t *testing.T) {
 			snapshot := mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, nil, 0)}, 2, nil), NewMonitor(3, []Screen{NewScreen(4, nil, 0)}, 4, nil)})
-			command, _ := NewActivateScreen(1, 4)
-			_, err := Reduce(snapshot, NewIDAllocator(5), VersionedCommand{Command: command})
+			command, err := NewActivateScreen(1, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Reduce(snapshot, NewIDAllocator(5), VersionedCommand{Command: command})
 			requireReduceCode(t, err, ReduceNotFound)
 		}},
 		{name: "remove active screen refocuses first", check: func(t *testing.T) {
 			snapshot := mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, nil, 0), NewScreen(3, nil, 0), NewScreen(4, nil, 0)}, 3, nil)})
-			command, _ := NewRemoveScreen(3)
+			command, err := NewRemoveScreen(3)
+			if err != nil {
+				t.Fatal(err)
+			}
 			got, err := Reduce(snapshot, NewIDAllocator(5), VersionedCommand{Command: command})
 			if err != nil {
 				t.Fatal(err)
@@ -62,28 +74,40 @@ func TestReduceLifecycleMatrix(t *testing.T) {
 		}},
 		{name: "remove screen rejects nonempty and last", check: func(t *testing.T) {
 			cases := []struct {
+				name     string
 				snapshot *Snapshot
 				screen   ObjectID
 				code     ReduceErrorCode
 			}{
-				{mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, nil, 0)}, 2, nil)}), 2, ReduceLastScreen},
-				{mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, NewShellNode(4, 5), 4), NewScreen(3, nil, 0)}, 2, nil)}), 2, ReduceScreenNotEmpty},
+				{name: "last screen", snapshot: mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, nil, 0)}, 2, nil)}), screen: 2, code: ReduceLastScreen},
+				{name: "nonempty screen", snapshot: mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, NewShellNode(4, 5), 4), NewScreen(3, nil, 0)}, 2, nil)}), screen: 2, code: ReduceScreenNotEmpty},
 			}
 			for _, item := range cases {
-				command, _ := NewRemoveScreen(item.screen)
-				_, err := Reduce(item.snapshot, NewIDAllocator(6), VersionedCommand{Command: command})
-				requireReduceCode(t, err, item.code)
+				t.Run(item.name, func(t *testing.T) {
+					command, err := NewRemoveScreen(item.screen)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = Reduce(item.snapshot, NewIDAllocator(6), VersionedCommand{Command: command})
+					requireReduceCode(t, err, item.code)
+				})
 			}
 		}},
 		{name: "remove monitor requires empty screens", check: func(t *testing.T) {
 			snapshot := mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, NewShellNode(3, 4), 3)}, 2, nil)})
-			command, _ := NewRemoveMonitor(1)
-			_, err := Reduce(snapshot, NewIDAllocator(5), VersionedCommand{Command: command})
+			command, err := NewRemoveMonitor(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Reduce(snapshot, NewIDAllocator(5), VersionedCommand{Command: command})
 			requireReduceCode(t, err, ReduceMonitorNotEmpty)
 		}},
 		{name: "remove empty monitor atomically", check: func(t *testing.T) {
 			snapshot := mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, nil, 0)}, 2, nil)})
-			command, _ := NewRemoveMonitor(1)
+			command, err := NewRemoveMonitor(1)
+			if err != nil {
+				t.Fatal(err)
+			}
 			got, err := Reduce(snapshot, NewIDAllocator(3), VersionedCommand{Command: command})
 			if err != nil || len(got.Snapshot.Monitors()) != 0 {
 				t.Fatalf("remove failed: %v", err)
@@ -92,7 +116,10 @@ func TestReduceLifecycleMatrix(t *testing.T) {
 		{name: "binding hint is deeply copied and can clear", check: func(t *testing.T) {
 			snapshot := mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, nil, 0)}, 2, nil)})
 			hint := NewOutputBindingHint(NewOutputFingerprint("make", "model", "serial"), "connector")
-			command, _ := NewSetOutputBindingHint(1, hint)
+			command, err := NewSetOutputBindingHint(1, hint)
+			if err != nil {
+				t.Fatal(err)
+			}
 			got, err := Reduce(snapshot, NewIDAllocator(3), VersionedCommand{Command: command})
 			if err != nil {
 				t.Fatal(err)
@@ -103,7 +130,10 @@ func TestReduceLifecycleMatrix(t *testing.T) {
 			if !reflect.DeepEqual(before, got.Snapshot.Monitors()[0].OutputBindingHint()) {
 				t.Fatalf("hint aliases input")
 			}
-			clear, _ := NewSetOutputBindingHint(1, nil)
+			clear, err := NewSetOutputBindingHint(1, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 			cleared, err := Reduce(got.Snapshot, got.Allocator, VersionedCommand{ExpectedRevision: 1, Command: clear})
 			if err != nil || cleared.Snapshot.Monitors()[0].OutputBindingHint() != nil {
 				t.Fatalf("clear failed")

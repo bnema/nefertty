@@ -15,15 +15,6 @@ func mustSnapshot(t *testing.T, revision uint64, monitors []Monitor) *Snapshot {
 	return snapshot
 }
 
-func mustRatio(t *testing.T, value uint16) SplitRatio {
-	t.Helper()
-	ratio, err := NewSplitRatio(value)
-	if err != nil {
-		t.Fatalf("NewSplitRatio(): %v", err)
-	}
-	return ratio
-}
-
 func snapshotDigest(snapshot *Snapshot) *Snapshot {
 	if snapshot == nil {
 		return nil
