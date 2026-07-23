@@ -49,15 +49,23 @@ func TestIDAllocatorSequentialAndRestorable(t *testing.T) {
 
 func TestIDAllocatorExhaustion(t *testing.T) {
 	tests := []struct {
-		name string
-		make func() IDAllocator
+		name      string
+		make      func() IDAllocator
+		firstWant ObjectID
 	}{
 		{name: "new zero", make: func() IDAllocator { return NewIDAllocator(0) }},
 		{name: "restored zero", make: func() IDAllocator { return RestoreIDAllocator(0) }},
+		{name: "maximum uint64", make: func() IDAllocator { return NewIDAllocator(math.MaxUint64) }, firstWant: math.MaxUint64},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a := tt.make()
+			if tt.firstWant != 0 {
+				id, err := a.Allocate()
+				if err != nil || id != tt.firstWant {
+					t.Fatalf("got %d, %v", id, err)
+				}
+			}
 			for range 2 {
 				if _, err := a.Allocate(); err != ErrIDExhausted {
 					t.Fatalf("got %v, want ErrIDExhausted", err)
@@ -67,19 +75,5 @@ func TestIDAllocatorExhaustion(t *testing.T) {
 				}
 			}
 		})
-	}
-
-	a := NewIDAllocator(math.MaxUint64)
-	id, err := a.Allocate()
-	if err != nil || id != math.MaxUint64 {
-		t.Fatalf("got %d, %v", id, err)
-	}
-	for range 2 {
-		if _, err := a.Allocate(); err != ErrIDExhausted {
-			t.Fatalf("got %v, want ErrIDExhausted", err)
-		}
-		if a.Next() != 0 {
-			t.Fatalf("next=%d", a.Next())
-		}
 	}
 }
