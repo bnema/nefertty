@@ -22,6 +22,10 @@ func applyCommand(snapshot *Snapshot, allocator *IDAllocator, command Command) (
 		return nil, applyResizeSplit(snapshot, command)
 	case setFocusedLeafCommand:
 		return nil, applySetFocusedLeaf(snapshot, command)
+	case closeLeafCommand:
+		return applyCloseLeaf(snapshot, command)
+	case moveSubtreeCommand:
+		return applyMoveSubtree(snapshot, allocator, command)
 	default:
 		return nil, reduceError(ReduceInvalidCommand)
 	}
