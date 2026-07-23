@@ -31,7 +31,7 @@ func openStoreDirectory() (int, bool, error) {
 	}
 	if err = unix.Mkdirat(runtimeFD, "nefertty", 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
 		err = closeUnixFD(runtimeFD, err)
-		return -1, false, ports.NewError(ports.OpenFailed, err)
+		return -1, false, ports.NewError(ports.RuntimeDirUnavailable, err)
 	}
 	dirFD, err := unix.Openat(runtimeFD, "nefertty", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {

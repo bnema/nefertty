@@ -17,6 +17,14 @@ func TestOpenSessionStore(t *testing.T) {
 		{"empty runtime", func(t *testing.T) string { return "" }, ports.RuntimeDirUnavailable},
 		{"relative runtime", func(t *testing.T) string { return "relative" }, ports.RuntimeDirUnavailable},
 		{"non tmpfs runtime", func(t *testing.T) string { return t.TempDir() }, ports.RuntimeDirUnavailable},
+		{"runtime not owner writable", func(t *testing.T) string {
+			r := newTmpfsRuntime(t)
+			if err := os.Chmod(r, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(r, 0o700) })
+			return r
+		}, ports.RuntimeDirUnavailable},
 		{"session symlink", func(t *testing.T) string {
 			r := newTmpfsRuntime(t)
 			if err := os.Symlink(r, filepath.Join(r, "nefertty")); err != nil {
