@@ -122,7 +122,12 @@ func normalizeAffectedAfterDetach(root *LayoutNode, detached detachment) {
 		return
 	}
 	normalizeAround(root, detached.normalizationAt, detached.removedAxis)
-	if detached.promoted.split != nil && detached.promoted.split.axis != detached.removedAxis {
-		normalizeAround(root, detached.promoted, detached.promoted.split.axis)
+	if detached.promoted.split == nil || detached.promoted.split.axis == detached.removedAxis {
+		return
 	}
+	path, ok := pathToPointer(root, detached.promoted)
+	if !ok || len(path) == 0 || path[len(path)-1].split.split.axis != detached.promoted.split.axis {
+		return
+	}
+	normalizeAround(root, detached.promoted, detached.promoted.split.axis)
 }

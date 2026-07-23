@@ -77,6 +77,31 @@ func TestReduceCloseLeafMatrix(t *testing.T) {
 				t.Fatalf("screen = %#v, want empty", screen)
 			}
 		}},
+		{name: "promoted different-axis component preserves manual ratio", check: func(t *testing.T) {
+			promoted := NewSplitNode(8, AxisVertical, 3700, NewShellNode(6, 7), NewShellNode(9, 10))
+			root := NewSplitNode(5, AxisHorizontal, 4200, NewShellNode(3, 4), promoted)
+			got := reduceClose(t, oneScreenSnapshot(t, root, 3), 3, 11)
+			screen := got.Snapshot.monitors[0].screens[0]
+			if screen.root.id != 8 || screen.root.Ratio() != 3700 {
+				t.Fatalf("promoted root id/ratio = %d/%d, want 8/3700", screen.root.id, screen.root.Ratio())
+			}
+			if screen.focus != 6 || !reflect.DeepEqual(leafOrder(screen.root), []ObjectID{6, 9}) {
+				t.Fatalf("focus/order = %d/%v", screen.focus, leafOrder(screen.root))
+			}
+		}},
+		{name: "promoted component merged with same-axis ancestor is normalized", check: func(t *testing.T) {
+			promoted := NewSplitNode(8, AxisVertical, 3700, NewShellNode(6, 7), NewShellNode(9, 10))
+			dissolved := NewSplitNode(5, AxisHorizontal, 4200, NewShellNode(3, 4), promoted)
+			root := NewSplitNode(14, AxisVertical, 4100, NewShellNode(12, 13), dissolved)
+			got := reduceClose(t, oneScreenSnapshot(t, root, 3), 3, 15)
+			screen := got.Snapshot.monitors[0].screens[0]
+			if screen.root.Ratio() != 3333 || screen.root.split.second.Ratio() != 5000 {
+				t.Fatalf("merged ratios = %d/%d, want 3333/5000", screen.root.Ratio(), screen.root.split.second.Ratio())
+			}
+			if screen.root.split.second.id != 8 || !reflect.DeepEqual(leafOrder(screen.root), []ObjectID{12, 6, 9}) {
+				t.Fatalf("surviving promoted ID/order = %d/%v", screen.root.split.second.id, leafOrder(screen.root))
+			}
+		}},
 		{name: "absent and split targets reject without mutation", check: func(t *testing.T) {
 			cases := []struct {
 				name string
@@ -197,6 +222,19 @@ func TestReduceMoveSubtreeMatrix(t *testing.T) {
 			got := reduceMoveRelative(t, snapshot, 6, 21, PlacementRight, 23)
 			if focus := got.Snapshot.monitors[0].screens[0].focus; focus != 9 {
 				t.Fatalf("source focus = %d, want 9", focus)
+			}
+		}},
+		{name: "promoted different-axis source component preserves manual ratio", check: func(t *testing.T) {
+			promoted := NewSplitNode(8, AxisVertical, 3700, NewShellNode(6, 7), NewShellNode(9, 10))
+			root := NewSplitNode(5, AxisHorizontal, 4200, NewShellNode(3, 4), promoted)
+			snapshot := twoScreenSnapshot(t, root, 6, NewShellNode(21, 22), 21)
+			got := reduceMoveRelative(t, snapshot, 3, 21, PlacementRight, 23)
+			source := got.Snapshot.monitors[0].screens[0]
+			if source.root.id != 8 || source.root.Ratio() != 3700 {
+				t.Fatalf("promoted source root id/ratio = %d/%d, want 8/3700", source.root.id, source.root.Ratio())
+			}
+			if source.focus != 6 || !reflect.DeepEqual(leafOrder(source.root), []ObjectID{6, 9}) {
+				t.Fatalf("source focus/order = %d/%v", source.focus, leafOrder(source.root))
 			}
 		}},
 		{name: "entire root leaves source empty and carries old focus", check: func(t *testing.T) {
