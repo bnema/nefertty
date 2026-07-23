@@ -95,43 +95,43 @@ func pathToPointer(root, target *LayoutNode) ([]pathStep, bool) {
 	return nil, false
 }
 
-func normalizeAround(root, target *LayoutNode, axis Axis) {
-	if target == nil {
-		return
+func componentRootContaining(root, member *LayoutNode, axis Axis) *LayoutNode {
+	if member == nil || member.split == nil || member.split.axis != axis {
+		return nil
 	}
-	path, ok := pathToPointer(root, target)
+	path, ok := pathToPointer(root, member)
 	if !ok {
-		return
+		return nil
 	}
-	component := target
-	if component.split == nil || component.split.axis != axis {
-		component = nil
-	}
+	componentRoot := member
 	for index := len(path) - 1; index >= 0; index-- {
 		ancestor := path[index].split
 		if ancestor.split.axis != axis {
 			break
 		}
-		component = ancestor
+		componentRoot = ancestor
 	}
-	normalizeComponent(component, axis)
+	return componentRoot
 }
 
 func normalizeAffectedAfterDetach(root *LayoutNode, detached detachment) {
 	if root == nil || detached.promoted == nil {
 		return
 	}
-	normalizeAround(root, detached.normalizationAt, detached.removedAxis)
+	removedComponentRoot := componentRootContaining(root, detached.normalizationAt, detached.removedAxis)
+	normalizeComponent(removedComponentRoot, detached.removedAxis)
 	if detached.promoted.split == nil {
 		return
 	}
 	if detached.promoted.split.axis == detached.removedAxis {
-		normalizeAround(root, detached.promoted, detached.removedAxis)
+		promotedComponentRoot := componentRootContaining(root, detached.promoted, detached.removedAxis)
+		normalizeComponent(promotedComponentRoot, detached.removedAxis)
 		return
 	}
 	path, ok := pathToPointer(root, detached.promoted)
 	if !ok || len(path) == 0 || path[len(path)-1].split.split.axis != detached.promoted.split.axis {
 		return
 	}
-	normalizeAround(root, detached.promoted, detached.promoted.split.axis)
+	mergedComponentRoot := componentRootContaining(root, detached.promoted, detached.promoted.split.axis)
+	normalizeComponent(mergedComponentRoot, detached.promoted.split.axis)
 }

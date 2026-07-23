@@ -99,6 +99,16 @@ func TestReduceCloseLeafMatrix(t *testing.T) {
 				t.Fatalf("grandparent/promoted id/ratio = %d/%d/%d, want 4100/8/5000", screen.root.Ratio(), screen.root.split.second.id, screen.root.split.second.Ratio())
 			}
 		}},
+		{name: "same-axis ancestor outside different-axis boundary preserves manual ratio", check: func(t *testing.T) {
+			root := boundedDetachRoot()
+			got := reduceClose(t, oneScreenSnapshot(t, root, 3), 3, 21)
+			screen := got.Snapshot.monitors[0].screens[0]
+			boundary := screen.root.split.second
+			promoted := boundary.split.second
+			if screen.root.Ratio() != 4300 || boundary.Ratio() != 4100 || promoted.Ratio() != 5000 {
+				t.Fatalf("outer/boundary/promoted ratios = %d/%d/%d, want 4300/4100/5000", screen.root.Ratio(), boundary.Ratio(), promoted.Ratio())
+			}
+		}},
 		{name: "promoted component merged with same-axis ancestor is normalized", check: func(t *testing.T) {
 			promoted := NewSplitNode(8, AxisVertical, 3700, NewShellNode(6, 7), NewShellNode(9, 10))
 			dissolved := NewSplitNode(5, AxisHorizontal, 4200, NewShellNode(3, 4), promoted)
@@ -258,6 +268,16 @@ func TestReduceMoveSubtreeMatrix(t *testing.T) {
 				t.Fatalf("source grandparent/promoted id/ratio = %d/%d/%d, want 4100/8/5000", source.root.Ratio(), source.root.split.second.id, source.root.split.second.Ratio())
 			}
 		}},
+		{name: "same-axis source ancestor outside different-axis boundary preserves manual ratio", check: func(t *testing.T) {
+			snapshot := twoScreenSnapshot(t, boundedDetachRoot(), 3, NewShellNode(21, 22), 21)
+			got := reduceMoveRelative(t, snapshot, 3, 21, PlacementRight, 23)
+			source := got.Snapshot.monitors[0].screens[0]
+			boundary := source.root.split.second
+			promoted := boundary.split.second
+			if source.root.Ratio() != 4300 || boundary.Ratio() != 4100 || promoted.Ratio() != 5000 {
+				t.Fatalf("source outer/boundary/promoted ratios = %d/%d/%d, want 4300/4100/5000", source.root.Ratio(), boundary.Ratio(), promoted.Ratio())
+			}
+		}},
 		{name: "entire root leaves source empty and carries old focus", check: func(t *testing.T) {
 			snapshot := twoScreenSnapshot(t, horizontalTripleRoot(), 9, nil, 0)
 			destination, _ := NewEmptyScreenDestination(20)
@@ -358,6 +378,13 @@ func horizontalTripleSnapshot(t *testing.T, revision uint64, focus ObjectID) *Sn
 func mixedFourLeafRoot() *LayoutNode {
 	vertical := NewSplitNode(8, AxisVertical, 5000, NewShellNode(6, 7), NewShellNode(9, 10))
 	return NewSplitNode(5, AxisHorizontal, 3333, NewShellNode(3, 4), NewSplitNode(11, AxisHorizontal, 5000, vertical, NewShellNode(12, 13)))
+}
+
+func boundedDetachRoot() *LayoutNode {
+	promoted := NewSplitNode(8, AxisHorizontal, 3700, NewShellNode(6, 7), NewShellNode(9, 10))
+	dissolved := NewSplitNode(5, AxisHorizontal, 4200, NewShellNode(3, 4), promoted)
+	boundary := NewSplitNode(14, AxisVertical, 4100, NewShellNode(12, 13), dissolved)
+	return NewSplitNode(16, AxisHorizontal, 4300, NewShellNode(18, 19), boundary)
 }
 
 func oneScreenSnapshot(t *testing.T, root *LayoutNode, focus ObjectID) *Snapshot {
