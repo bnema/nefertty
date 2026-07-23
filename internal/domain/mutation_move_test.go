@@ -89,6 +89,16 @@ func TestReduceCloseLeafMatrix(t *testing.T) {
 				t.Fatalf("focus/order = %d/%v", screen.focus, leafOrder(screen.root))
 			}
 		}},
+		{name: "promoted same-axis component below different-axis grandparent is normalized", check: func(t *testing.T) {
+			promoted := NewSplitNode(8, AxisHorizontal, 3700, NewShellNode(6, 7), NewShellNode(9, 10))
+			dissolved := NewSplitNode(5, AxisHorizontal, 4200, NewShellNode(3, 4), promoted)
+			root := NewSplitNode(14, AxisVertical, 4100, NewShellNode(12, 13), dissolved)
+			got := reduceClose(t, oneScreenSnapshot(t, root, 3), 3, 15)
+			screen := got.Snapshot.monitors[0].screens[0]
+			if screen.root.Ratio() != 4100 || screen.root.split.second.id != 8 || screen.root.split.second.Ratio() != 5000 {
+				t.Fatalf("grandparent/promoted id/ratio = %d/%d/%d, want 4100/8/5000", screen.root.Ratio(), screen.root.split.second.id, screen.root.split.second.Ratio())
+			}
+		}},
 		{name: "promoted component merged with same-axis ancestor is normalized", check: func(t *testing.T) {
 			promoted := NewSplitNode(8, AxisVertical, 3700, NewShellNode(6, 7), NewShellNode(9, 10))
 			dissolved := NewSplitNode(5, AxisHorizontal, 4200, NewShellNode(3, 4), promoted)
@@ -235,6 +245,17 @@ func TestReduceMoveSubtreeMatrix(t *testing.T) {
 			}
 			if source.focus != 6 || !reflect.DeepEqual(leafOrder(source.root), []ObjectID{6, 9}) {
 				t.Fatalf("source focus/order = %d/%v", source.focus, leafOrder(source.root))
+			}
+		}},
+		{name: "promoted same-axis source component below different-axis grandparent is normalized", check: func(t *testing.T) {
+			promoted := NewSplitNode(8, AxisHorizontal, 3700, NewShellNode(6, 7), NewShellNode(9, 10))
+			dissolved := NewSplitNode(5, AxisHorizontal, 4200, NewShellNode(3, 4), promoted)
+			root := NewSplitNode(14, AxisVertical, 4100, NewShellNode(12, 13), dissolved)
+			snapshot := twoScreenSnapshot(t, root, 3, NewShellNode(21, 22), 21)
+			got := reduceMoveRelative(t, snapshot, 3, 21, PlacementRight, 23)
+			source := got.Snapshot.monitors[0].screens[0]
+			if source.root.Ratio() != 4100 || source.root.split.second.id != 8 || source.root.split.second.Ratio() != 5000 {
+				t.Fatalf("source grandparent/promoted id/ratio = %d/%d/%d, want 4100/8/5000", source.root.Ratio(), source.root.split.second.id, source.root.split.second.Ratio())
 			}
 		}},
 		{name: "entire root leaves source empty and carries old focus", check: func(t *testing.T) {
