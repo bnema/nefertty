@@ -34,6 +34,29 @@ func TestPackageImportBoundaries(t *testing.T) {
 	}
 }
 
+func TestArchitectureLayer(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{
+			name: "native domain path",
+			path: filepath.Join("internal", "domain", "sample.go"),
+			want: "domain",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// filepath.Join uses slashes on Linux, so this regression is observable only on other GOOSes.
+			got := architectureLayer(filepath.ToSlash(tt.path))
+			if got != tt.want {
+				t.Fatalf("architectureLayer(%q) = %q, want %q", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFindImportViolations(t *testing.T) {
 	tests := []struct {
 		name  string
