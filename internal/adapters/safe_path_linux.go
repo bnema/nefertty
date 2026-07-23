@@ -24,8 +24,16 @@ func openStoreDirectory() (int, bool, error) {
 		return -1, false, ports.NewError(ports.RuntimeDirUnavailable, err)
 	}
 	var stat unix.Stat_t
+	if err = unix.Fstat(runtimeFD, &stat); err != nil {
+		err = closeUnixFD(runtimeFD, err)
+		return -1, false, ports.NewError(ports.RuntimeDirUnavailable, err)
+	}
 	var fs unix.Statfs_t
-	if unix.Fstat(runtimeFD, &stat) != nil || unix.Fstatfs(runtimeFD, &fs) != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Uid != uid || stat.Mode&0o077 != 0 || fs.Type != unix.TMPFS_MAGIC {
+	if err = unix.Fstatfs(runtimeFD, &fs); err != nil {
+		err = closeUnixFD(runtimeFD, err)
+		return -1, false, ports.NewError(ports.RuntimeDirUnavailable, err)
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Uid != uid || stat.Mode&0o777 != 0o700 || fs.Type != unix.TMPFS_MAGIC {
 		err = closeUnixFD(runtimeFD, nil)
 		return -1, false, ports.NewError(ports.RuntimeDirUnavailable, err)
 	}
