@@ -102,11 +102,6 @@ func TestStartupSchemaMutationMatrix(t *testing.T) {
 			binary.BigEndian.PutUint32(payload, 2)
 			mustDB(t, tx.Bucket(bucketMeta).Put(keyFormatVersion, testEnvelope(byte(kindSchemaVersion), payload)))
 		}, want: ports.UnknownVersion},
-		{name: "zero allocator", mutate: func(t *testing.T, tx *bbolt.Tx) {
-			value, err := encodeAllocatorNext(0)
-			mustDB(t, err)
-			mustDB(t, tx.Bucket(bucketMeta).Put(keyAllocatorNext, value))
-		}, want: ports.CorruptStore},
 		{name: "allocator equal to maximum object id", mutate: func(t *testing.T, tx *bbolt.Tx) {
 			putSnapshotAndAllocator(t, tx, fullTestSnapshot(t), 8)
 		}, want: ports.CorruptStore},
@@ -166,6 +161,79 @@ func TestStartupSchemaMutationMatrix(t *testing.T) {
 				_ = store.Close()
 			}
 			requireStoreCode(t, err, tt.want)
+		})
+	}
+}
+
+func TestExhaustedAllocatorPersistence(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(*testing.T, string)
+	}{
+		{name: "loads exhausted allocator at startup", run: func(t *testing.T, runtime string) {
+			dbPath := initializeSchemaDB(t, runtime)
+			db := openSchemaDB(t, dbPath)
+			mustDB(t, db.Update(func(tx *bbolt.Tx) error {
+				putSnapshotAndAllocator(t, tx, fullTestSnapshot(t), 0)
+				return nil
+			}))
+			mustDB(t, db.Close())
+
+			t.Setenv("XDG_RUNTIME_DIR", runtime)
+			store, err := OpenSessionStore()
+			mustDB(t, err)
+			t.Cleanup(func() { _ = store.Close() })
+			state, err := store.Load()
+			mustDB(t, err)
+			if state.AllocatorNext != 0 || state.Snapshot.Revision() != 9 {
+				t.Fatalf("persisted state revision/allocator = %d/%d, want 9/0", state.Snapshot.Revision(), state.AllocatorNext)
+			}
+			if head, ok, err := store.Head(); err != nil || ok {
+				t.Fatalf("outbox head = %v, present=%v, err=%v; want empty", head, ok, err)
+			}
+		}},
+		{name: "commit preserves exhausted allocator and coherent outbox after reopen", run: func(t *testing.T, runtime string) {
+			dbPath := initializeSchemaDB(t, runtime)
+			db := openSchemaDB(t, dbPath)
+			mustDB(t, db.Update(func(tx *bbolt.Tx) error {
+				putSnapshotAndAllocator(t, tx, snapshotAt(t, 0), 0)
+				return nil
+			}))
+			mustDB(t, db.Close())
+
+			t.Setenv("XDG_RUNTIME_DIR", runtime)
+			store, err := OpenSessionStore()
+			mustDB(t, err)
+			candidate := snapshotAt(t, 1)
+			intent := domain.SpawnPTY{ID: domain.IntentID{Revision: 1}, LeafID: 1, PTYID: 2}
+			mustDB(t, store.Commit(ports.CommitRequest{
+				BaseRevision:      0,
+				BaseAllocatorNext: 0,
+				CandidateState: ports.PersistedState{
+					Snapshot:      candidate,
+					AllocatorNext: 0,
+				},
+				Intents: []domain.PTYIntent{intent},
+			}))
+			mustDB(t, store.Close())
+
+			store, err = OpenSessionStore()
+			mustDB(t, err)
+			t.Cleanup(func() { _ = store.Close() })
+			state, err := store.Load()
+			mustDB(t, err)
+			if state.AllocatorNext != 0 || state.Snapshot.Revision() != 1 {
+				t.Fatalf("persisted state revision/allocator = %d/%d, want 1/0", state.Snapshot.Revision(), state.AllocatorNext)
+			}
+			head, ok, err := store.Head()
+			if err != nil || !ok || intentIDOf(head) != intent.ID {
+				t.Fatalf("outbox head = %v, present=%v, err=%v; want intent %v", head, ok, err, intent.ID)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.run(t, newTmpfsRuntime(t))
 		})
 	}
 }

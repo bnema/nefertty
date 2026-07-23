@@ -111,7 +111,7 @@ func validateTransaction(tx *bbolt.Tx) (*domain.Snapshot, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	if next <= maxSnapshotID(snapshot) {
+	if next != 0 && next <= maxSnapshotID(snapshot) {
 		return nil, 0, corruptError()
 	}
 	var watermark *domain.IntentID
