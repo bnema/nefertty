@@ -71,3 +71,58 @@ func normalizeChangedPath(root *LayoutNode, path []pathStep, axis Axis) {
 	}
 	normalizeComponent(component, axis)
 }
+
+func pathToPointer(root, target *LayoutNode) ([]pathStep, bool) {
+	if root == nil || target == nil {
+		return nil, false
+	}
+	parents := make(map[*LayoutNode]parentStep)
+	stack := []*LayoutNode{root}
+	for len(stack) > 0 {
+		last := len(stack) - 1
+		node := stack[last]
+		stack = stack[:last]
+		if node == target {
+			return buildNodePath(root, node, parents), true
+		}
+		if node.split == nil {
+			continue
+		}
+		parents[node.split.second] = parentStep{parent: node, first: false}
+		parents[node.split.first] = parentStep{parent: node, first: true}
+		stack = append(stack, node.split.second, node.split.first)
+	}
+	return nil, false
+}
+
+func normalizeAround(root, target *LayoutNode, axis Axis) {
+	if target == nil {
+		return
+	}
+	path, ok := pathToPointer(root, target)
+	if !ok {
+		return
+	}
+	component := target
+	if component.split == nil || component.split.axis != axis {
+		component = nil
+	}
+	for index := len(path) - 1; index >= 0; index-- {
+		ancestor := path[index].split
+		if ancestor.split.axis != axis {
+			break
+		}
+		component = ancestor
+	}
+	normalizeComponent(component, axis)
+}
+
+func normalizeAffectedAfterDetach(root *LayoutNode, detached detachment) {
+	if root == nil || detached.promoted == nil {
+		return
+	}
+	normalizeAround(root, detached.normalizationAt, detached.removedAxis)
+	if detached.promoted.split != nil && detached.promoted.split.axis != detached.removedAxis {
+		normalizeAround(root, detached.promoted, detached.promoted.split.axis)
+	}
+}

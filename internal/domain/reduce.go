@@ -30,7 +30,7 @@ func Reduce(snapshot *Snapshot, allocator IDAllocator, request VersionedCommand)
 
 	candidate := cloneSnapshot(snapshot)
 	candidateAllocator := RestoreIDAllocator(allocator.Next())
-	pending, err := applyCommand(candidate, &candidateAllocator, request.Command)
+	pending, err := applyCandidateCommand(candidate, &candidateAllocator, request.Command)
 	if err != nil {
 		return Reduction{}, err
 	}
@@ -42,6 +42,17 @@ func Reduce(snapshot *Snapshot, allocator IDAllocator, request VersionedCommand)
 	}
 	candidate.revision++
 	return Reduction{Snapshot: candidate, Allocator: candidateAllocator, Intents: finalizeIntents(pending, candidate.revision)}, nil
+}
+
+func applyCandidateCommand(snapshot *Snapshot, allocator *IDAllocator, command Command) ([]pendingPTYIntent, error) {
+	switch command := command.(type) {
+	case closeLeafCommand:
+		return applyCloseLeaf(snapshot, command)
+	case moveSubtreeCommand:
+		return applyMoveSubtree(snapshot, allocator, command)
+	default:
+		return applyCommand(snapshot, allocator, command)
+	}
 }
 
 func allocatorConsistent(snapshot *Snapshot, allocator IDAllocator) bool {
