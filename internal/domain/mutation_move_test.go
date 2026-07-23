@@ -280,8 +280,8 @@ func TestReduceMoveSubtreeMatrix(t *testing.T) {
 		}},
 		{name: "entire root leaves source empty and carries old focus", check: func(t *testing.T) {
 			snapshot := twoScreenSnapshot(t, horizontalTripleRoot(), 9, nil, 0)
-			destination, _ := NewEmptyScreenDestination(20)
-			command, _ := NewMoveSubtree(5, destination)
+			destination := mustEmptyScreenDestination(t, 20)
+			command := mustMoveSubtree(t, 5, destination)
 			got, err := Reduce(snapshot, NewIDAllocator(23), VersionedCommand{Command: command})
 			if err != nil {
 				t.Fatal(err)
@@ -298,10 +298,18 @@ func TestReduceMoveSubtreeMatrix(t *testing.T) {
 				destination func(*testing.T) MoveDestination
 				code        ReduceErrorCode
 			}{
-				{name: "same target", source: 6, destination: func(t *testing.T) MoveDestination { d, _ := NewRelativeDestination(6, PlacementRight); return d }, code: ReduceInvalidMove},
-				{name: "descendant target", source: 8, destination: func(t *testing.T) MoveDestination { d, _ := NewRelativeDestination(9, PlacementRight); return d }, code: ReduceInvalidMove},
-				{name: "relative split target", source: 3, destination: func(t *testing.T) MoveDestination { d, _ := NewRelativeDestination(8, PlacementRight); return d }, code: ReduceNotLeaf},
-				{name: "nonempty empty-screen target", source: 3, destination: func(t *testing.T) MoveDestination { d, _ := NewEmptyScreenDestination(20); return d }, code: ReduceScreenNotEmpty},
+				{name: "same target", source: 6, destination: func(t *testing.T) MoveDestination {
+					return mustRelativeDestination(t, 6, PlacementRight)
+				}, code: ReduceInvalidMove},
+				{name: "descendant target", source: 8, destination: func(t *testing.T) MoveDestination {
+					return mustRelativeDestination(t, 9, PlacementRight)
+				}, code: ReduceInvalidMove},
+				{name: "relative split target", source: 3, destination: func(t *testing.T) MoveDestination {
+					return mustRelativeDestination(t, 8, PlacementRight)
+				}, code: ReduceNotLeaf},
+				{name: "nonempty empty-screen target", source: 3, destination: func(t *testing.T) MoveDestination {
+					return mustEmptyScreenDestination(t, 20)
+				}, code: ReduceScreenNotEmpty},
 			}
 			for _, item := range cases {
 				t.Run(item.name, func(t *testing.T) {
@@ -322,8 +330,8 @@ func TestReduceMoveSubtreeMatrix(t *testing.T) {
 		{name: "relative allocation exhaustion is atomic", check: func(t *testing.T) {
 			snapshot := twoScreenSnapshot(t, horizontalTripleRoot(), 6, NewShellNode(21, 22), 21)
 			before := snapshotDigest(snapshot)
-			destination, _ := NewRelativeDestination(21, PlacementRight)
-			command, _ := NewMoveSubtree(6, destination)
+			destination := mustRelativeDestination(t, 21, PlacementRight)
+			command := mustMoveSubtree(t, 6, destination)
 			_, err := Reduce(snapshot, RestoreIDAllocator(0), VersionedCommand{Command: command})
 			requireReduceCode(t, err, ReduceAllocationExhausted)
 			if !reflect.DeepEqual(snapshot, before) {
@@ -351,19 +359,40 @@ func reduceClose(t *testing.T, snapshot *Snapshot, leaf ObjectID, next uint64) R
 
 func reduceMoveRelative(t *testing.T, snapshot *Snapshot, source, target ObjectID, placement Placement, next uint64) Reduction {
 	t.Helper()
-	destination, err := NewRelativeDestination(target, placement)
-	if err != nil {
-		t.Fatal(err)
-	}
-	command, err := NewMoveSubtree(source, destination)
-	if err != nil {
-		t.Fatal(err)
-	}
+	destination := mustRelativeDestination(t, target, placement)
+	command := mustMoveSubtree(t, source, destination)
 	got, err := Reduce(snapshot, RestoreIDAllocator(next), VersionedCommand{ExpectedRevision: snapshot.Revision(), Command: command})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return got
+}
+
+func mustRelativeDestination(t *testing.T, target ObjectID, placement Placement) MoveDestination {
+	t.Helper()
+	destination, err := NewRelativeDestination(target, placement)
+	if err != nil {
+		t.Fatalf("NewRelativeDestination(%d, %d): %v", target, placement, err)
+	}
+	return destination
+}
+
+func mustEmptyScreenDestination(t *testing.T, screen ObjectID) MoveDestination {
+	t.Helper()
+	destination, err := NewEmptyScreenDestination(screen)
+	if err != nil {
+		t.Fatalf("NewEmptyScreenDestination(%d): %v", screen, err)
+	}
+	return destination
+}
+
+func mustMoveSubtree(t *testing.T, source ObjectID, destination MoveDestination) Command {
+	t.Helper()
+	command, err := NewMoveSubtree(source, destination)
+	if err != nil {
+		t.Fatalf("NewMoveSubtree(%d): %v", source, err)
+	}
+	return command
 }
 
 func horizontalTripleRoot() *LayoutNode {

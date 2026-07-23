@@ -161,39 +161,51 @@ func applyMoveSubtree(snapshot *Snapshot, allocator *IDAllocator, command moveSu
 	}
 	normalizeAffectedAfterDetach(sourceScreen.root, detached)
 
-	destinationScreen := &snapshot.monitors[destination.monitor].screens[destination.screen]
 	sameScreen := source.monitor == destination.monitor && source.screen == destination.screen
+	destinationScreen, err := graftMoveDestination(snapshot, allocator, destination, detached.node)
+	if err != nil {
+		return nil, err
+	}
+	repairMoveFocus(destinationScreen, sameScreen, oldSourceFocus, movedFocus)
+	return nil, nil
+}
+
+func graftMoveDestination(snapshot *Snapshot, allocator *IDAllocator, destination resolvedMoveDestination, moved *LayoutNode) (*Screen, error) {
+	screen := &snapshot.monitors[destination.monitor].screens[destination.screen]
 	if destination.empty {
-		destinationScreen.root = detached.node
-	} else {
-		target, ok := locateNode(snapshot, destination.target)
-		if !ok || target.monitor != destination.monitor || target.screen != destination.screen || target.node.shell == nil {
-			return nil, reduceError(ReduceNotLeaf, func(err *ReduceError) { err.ID = destination.target })
-		}
-		splitID, err := allocateID(allocator)
-		if err != nil {
-			return nil, err
-		}
-		axis := AxisHorizontal
-		newFirst := destination.placement == PlacementLeft || destination.placement == PlacementAbove
-		if destination.placement == PlacementAbove || destination.placement == PlacementBelow {
-			axis = AxisVertical
-		}
-		first, second := target.node, detached.node
-		if newFirst {
-			first, second = detached.node, target.node
-		}
-		replacement := NewSplitNode(splitID, axis, 5000, first, second)
-		replaceAtPath(destinationScreen, target.path, replacement)
-		normalizeChangedPath(destinationScreen.root, target.path, axis)
+		screen.root = moved
+		return screen, nil
 	}
 
-	if sameScreen {
-		destinationScreen.focus = oldSourceFocus
-	} else {
-		destinationScreen.focus = movedFocus
+	target, ok := locateNode(snapshot, destination.target)
+	if !ok || target.monitor != destination.monitor || target.screen != destination.screen || target.node.shell == nil {
+		return nil, reduceError(ReduceNotLeaf, func(err *ReduceError) { err.ID = destination.target })
 	}
-	return nil, nil
+	splitID, err := allocateID(allocator)
+	if err != nil {
+		return nil, err
+	}
+	axis := AxisHorizontal
+	newFirst := destination.placement == PlacementLeft || destination.placement == PlacementAbove
+	if destination.placement == PlacementAbove || destination.placement == PlacementBelow {
+		axis = AxisVertical
+	}
+	first, second := target.node, moved
+	if newFirst {
+		first, second = moved, target.node
+	}
+	replacement := NewSplitNode(splitID, axis, 5000, first, second)
+	replaceAtPath(screen, target.path, replacement)
+	normalizeChangedPath(screen.root, target.path, axis)
+	return screen, nil
+}
+
+func repairMoveFocus(destination *Screen, sameScreen bool, oldSourceFocus, movedFocus ObjectID) {
+	if sameScreen {
+		destination.focus = oldSourceFocus
+		return
+	}
+	destination.focus = movedFocus
 }
 
 func applySetFocusedLeaf(snapshot *Snapshot, command setFocusedLeafCommand) error {
