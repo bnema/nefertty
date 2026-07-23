@@ -7,6 +7,8 @@ import (
 	"github.com/bnema/nefertty/internal/domain"
 )
 
+func assertSignature[T any](T) {}
+
 func TestPersistenceErrors(t *testing.T) {
 	tests := []struct {
 		name string
@@ -94,16 +96,11 @@ func TestPersistenceContracts(t *testing.T) {
 		{
 			name: "session store methods use owned domain values",
 			run: func(t *testing.T) {
-				var load func(SessionStore) (PersistedState, error) = SessionStore.Load
-				var commit func(SessionStore, CommitRequest) error = SessionStore.Commit
-				var head func(SessionStore) (domain.PTYIntent, bool, error) = SessionStore.Head
-				var ackHead func(SessionStore, domain.IntentID) error = SessionStore.AckHead
-				var closeStore func(SessionStore) error = SessionStore.Close
-				_ = load
-				_ = commit
-				_ = head
-				_ = ackHead
-				_ = closeStore
+				assertSignature[func(SessionStore) (PersistedState, error)](SessionStore.Load)
+				assertSignature[func(SessionStore, CommitRequest) error](SessionStore.Commit)
+				assertSignature[func(SessionStore) (domain.PTYIntent, bool, error)](SessionStore.Head)
+				assertSignature[func(SessionStore, domain.IntentID) error](SessionStore.AckHead)
+				assertSignature[func(SessionStore) error](SessionStore.Close)
 			},
 		},
 	}
