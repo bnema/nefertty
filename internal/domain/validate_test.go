@@ -339,13 +339,13 @@ func TestValidatePrecedenceAndTraversal(t *testing.T) {
 	}
 }
 
-func TestValidateDeterministicDeepAndNonMutating(t *testing.T) {
+func TestValidateDeterministicAndNonMutating(t *testing.T) {
 	tests := []struct {
 		name  string
 		check func(*testing.T)
 	}{
 		{
-			name: "ValidateDeterministicDeepAndNonMutating",
+			name: "ValidateDeterministicAndNonMutating",
 			check: func(t *testing.T) {
 				snapshot := validCandidate()
 				snapshot.monitors[0].screens[0].root.split.first.shell.pty = 0
@@ -360,7 +360,22 @@ func TestValidateDeterministicDeepAndNonMutating(t *testing.T) {
 				if snapshot.monitors[0].screens[0].root.split.first.shell.pty != 0 {
 					t.Fatal("Validate mutated input")
 				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, tt.check)
+	}
+}
 
+func TestValidateDeepTree(t *testing.T) {
+	tests := []struct {
+		name  string
+		check func(*testing.T)
+	}{
+		{
+			name: "ValidateDeepTree",
+			check: func(t *testing.T) {
 				const splitCount = 10_000
 				leaf := NewShellNode(10_003, 30_003)
 				builtSplits := 0
@@ -405,10 +420,43 @@ func TestNewSnapshotDeepCopiesInputs(t *testing.T) {
 				if got.ID() != 1 || got.Screens()[0].ID() != 2 || first.ID() != 5 || first.PTY() != 50 || got.OutputBindingHint().Connector() != "DP-1" || got.OutputBindingHint().Fingerprint().Make() != "Acme" {
 					t.Fatalf("snapshot shares input: %#v", got)
 				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, tt.check)
+	}
+}
+
+func TestValidationErrorsImplementsError(t *testing.T) {
+	tests := []struct {
+		name  string
+		check func(*testing.T)
+	}{
+		{
+			name: "ValidationErrorsImplementsError",
+			check: func(t *testing.T) {
 				var validationErrs ValidationErrors
 				if _, ok := any(validationErrs).(error); !ok {
 					t.Fatal("ValidationErrors must implement error")
 				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, tt.check)
+	}
+}
+
+func TestNewSnapshotRejectsInvalidInputs(t *testing.T) {
+	tests := []struct {
+		name  string
+		check func(*testing.T)
+	}{
+		{
+			name: "NewSnapshotRejectsInvalidInputs",
+			check: func(t *testing.T) {
+				var validationErrs ValidationErrors
 				if _, err := NewSnapshot(0, []Monitor{{id: 0}}); !errors.As(err, &validationErrs) {
 					t.Fatalf("NewSnapshot invalid error = %v, want ValidationErrors", err)
 				}
