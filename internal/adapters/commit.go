@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"bytes"
 	"errors"
 
 	"github.com/bnema/nefertty/internal/domain"
@@ -120,7 +121,7 @@ func (s *boltSessionStore) commitTx(tx *bbolt.Tx, req ports.CommitRequest, prepa
 		total += len(k) + len(v)
 	}
 	for _, item := range prepared.intents {
-		if last != nil && bytesCompare(item.key, last) <= 0 {
+		if last != nil && bytes.Compare(item.key, last) <= 0 {
 			return ports.NewError(ports.IntentCollision, nil)
 		}
 		if outbox.Get(item.key) != nil {
@@ -150,22 +151,4 @@ func (s *boltSessionStore) commitTx(tx *bbolt.Tx, req ports.CommitRequest, prepa
 
 func outboxWithinLimits(count, totalBytes int) bool {
 	return count <= maxOutboxEntries && totalBytes <= maxOutboxBytes
-}
-
-func bytesCompare(a, b []byte) int {
-	for i := 0; i < len(a) && i < len(b); i++ {
-		if a[i] < b[i] {
-			return -1
-		}
-		if a[i] > b[i] {
-			return 1
-		}
-	}
-	if len(a) < len(b) {
-		return -1
-	}
-	if len(a) > len(b) {
-		return 1
-	}
-	return 0
 }

@@ -3,6 +3,7 @@ package adapters
 import (
 	"encoding/binary"
 	"errors"
+	"hash/fnv"
 	"io"
 	"os"
 	"time"
@@ -90,28 +91,71 @@ func validatePhysicalDatabase(file *os.File, created bool) error {
 		return nil
 	}
 
-	// bbolt memory-maps the file and loads its freelist during a writable open.
-	// Reject a truncated mapping before bbolt can dereference a page beyond EOF.
-	const (
-		pageHeaderSize = 16
-		metaHeaderSize = 64
-		metaMagic      = 0xED0CDAED
-		metaVersion    = 2
-	)
-	var first [metaHeaderSize]byte
-	if _, err := file.ReadAt(first[:], 0); err != nil && !errors.Is(err, io.EOF) {
+	// bbolt chooses the valid meta page with the highest transaction ID. Mirror
+	// that choice before mmap so a stale meta page cannot hide a truncated file.
+	meta0, valid0, err := readPhysicalMeta(file, 0)
+	if err != nil {
 		return err
 	}
-	meta := first[pageHeaderSize:]
-	if binary.LittleEndian.Uint32(meta[0:4]) != metaMagic || binary.LittleEndian.Uint32(meta[4:8]) != metaVersion {
+	secondOffset := int64(os.Getpagesize())
+	if valid0 && meta0.pageSize != 0 {
+		secondOffset = int64(meta0.pageSize)
+	}
+	meta1, valid1, err := readPhysicalMeta(file, secondOffset)
+	if err != nil {
+		return err
+	}
+	if !valid0 && !valid1 {
 		return bbolterrors.ErrInvalid
 	}
-	pageSize := uint64(binary.LittleEndian.Uint32(meta[8:12]))
-	highWater := binary.LittleEndian.Uint64(meta[40:48])
-	if pageSize == 0 || highWater < 4 || highWater > uint64(stat.Size)/pageSize {
+	selected := meta0
+	if !valid0 || valid1 && meta1.txid > meta0.txid {
+		selected = meta1
+	}
+	pageSize := uint64(selected.pageSize)
+	if pageSize == 0 || selected.highWater < 4 || selected.highWater > uint64(stat.Size)/pageSize {
 		return bbolterrors.ErrInvalidMapping
 	}
 	return nil
+}
+
+const (
+	physicalPageHeaderSize = 16
+	physicalMetaSize       = 64
+	physicalMetaMagic      = 0xED0CDAED
+	physicalMetaVersion    = 2
+)
+
+type physicalMeta struct {
+	pageSize  uint32
+	highWater uint64
+	txid      uint64
+}
+
+func readPhysicalMeta(file *os.File, offset int64) (physicalMeta, bool, error) {
+	var page [physicalPageHeaderSize + physicalMetaSize]byte
+	n, err := file.ReadAt(page[:], offset)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return physicalMeta{}, false, err
+	}
+	if n != len(page) {
+		return physicalMeta{}, false, nil
+	}
+	meta := page[physicalPageHeaderSize:]
+	if binary.LittleEndian.Uint32(meta[0:4]) != physicalMetaMagic ||
+		binary.LittleEndian.Uint32(meta[4:8]) != physicalMetaVersion {
+		return physicalMeta{}, false, nil
+	}
+	hash := fnv.New64a()
+	_, _ = hash.Write(meta[:56])
+	if binary.LittleEndian.Uint64(meta[56:64]) != hash.Sum64() {
+		return physicalMeta{}, false, nil
+	}
+	return physicalMeta{
+		pageSize:  binary.LittleEndian.Uint32(meta[8:12]),
+		highWater: binary.LittleEndian.Uint64(meta[40:48]),
+		txid:      binary.LittleEndian.Uint64(meta[48:56]),
+	}, true, nil
 }
 
 func mapOpenError(err error, created bool) error {
