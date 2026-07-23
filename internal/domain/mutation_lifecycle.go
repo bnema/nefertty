@@ -14,6 +14,14 @@ func applyCommand(snapshot *Snapshot, allocator *IDAllocator, command Command) (
 		return nil, applyRemoveMonitor(snapshot, command)
 	case setOutputBindingHintCommand:
 		return nil, applySetOutputBindingHint(snapshot, command)
+	case createLeafCommand:
+		return applyCreateLeaf(snapshot, allocator, command)
+	case splitLeafCommand:
+		return applySplitLeaf(snapshot, allocator, command)
+	case resizeSplitCommand:
+		return nil, applyResizeSplit(snapshot, command)
+	case setFocusedLeafCommand:
+		return nil, applySetFocusedLeaf(snapshot, command)
 	default:
 		return nil, reduceError(ReduceInvalidCommand)
 	}
