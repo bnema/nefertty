@@ -37,7 +37,7 @@ func TestAllGoTestsAreTableDriven(t *testing.T) {
 						if !ok || !strings.HasPrefix(function.Name.Name, "Test") {
 							continue
 						}
-						if !isTableDriven(function) {
+						if !isTableDriven(function, parsed.Decls...) {
 							t.Errorf("%s: %s must assign a non-empty struct slice or array literal, range over it, and bind t.Run's name and callback/check to the range value", file, function.Name.Name)
 						}
 					}
@@ -74,6 +74,32 @@ func TestExample(t *testing.T) {
 import "testing"
 func TestExample(t *testing.T) {
 	tests := [1]struct{name string; check func(*testing.T)}{{name: "case", check: func(t *testing.T) {}}}
+	for _, tt := range tests {
+		t.Run(tt.name, tt.check)
+	}
+}`,
+			want: true,
+		},
+		{
+			name: "accepts a local named struct row type",
+			source: `package example
+import "testing"
+func TestExample(t *testing.T) {
+	type testCase struct{name string; check func(*testing.T)}
+	tests := []testCase{{name: "case", check: func(t *testing.T) {}}}
+	for _, tt := range tests {
+		t.Run(tt.name, tt.check)
+	}
+}`,
+			want: true,
+		},
+		{
+			name: "accepts a package named struct row type",
+			source: `package example
+import "testing"
+type testCase struct{name string; check func(*testing.T)}
+func TestExample(t *testing.T) {
+	tests := []testCase{{name: "case", check: func(t *testing.T) {}}}
 	for _, tt := range tests {
 		t.Run(tt.name, tt.check)
 	}
@@ -176,11 +202,18 @@ func TestExample(testingParam *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			function, ok := parsed.Decls[1].(*ast.FuncDecl)
-			if !ok {
-				t.Fatalf("declaration is %T, want *ast.FuncDecl", parsed.Decls[1])
+			var function *ast.FuncDecl
+			for _, declaration := range parsed.Decls {
+				candidate, ok := declaration.(*ast.FuncDecl)
+				if ok && candidate.Name.Name == "TestExample" {
+					function = candidate
+					break
+				}
 			}
-			if got := isTableDriven(function); got != tt.want {
+			if function == nil {
+				t.Fatal("TestExample declaration not found")
+			}
+			if got := isTableDriven(function, parsed.Decls...); got != tt.want {
 				t.Errorf("isTableDriven() = %v, want %v", got, tt.want)
 			}
 		})
@@ -211,12 +244,16 @@ func goTestFiles(root string) ([]string, error) {
 	return files, nil
 }
 
-func isTableDriven(function *ast.FuncDecl) bool {
+func isTableDriven(function *ast.FuncDecl, declarations ...ast.Decl) bool {
 	testingParameter, ok := testingParameterName(function)
 	if !ok || function.Body == nil {
 		return false
 	}
-	return blockIsTableDriven(function.Body, testingParameter)
+	structTypes := make(map[string]struct{})
+	for _, declaration := range declarations {
+		recordStructTypes(declaration, structTypes)
+	}
+	return blockIsTableDriven(function.Body, testingParameter, structTypes)
 }
 
 func testingParameterName(function *ast.FuncDecl) (string, bool) {
@@ -241,11 +278,14 @@ func testingParameterName(function *ast.FuncDecl) (string, bool) {
 	return "", false
 }
 
-func blockIsTableDriven(block *ast.BlockStmt, testingParameter string) bool {
+func blockIsTableDriven(block *ast.BlockStmt, testingParameter string, structTypes map[string]struct{}) bool {
 	tables := make(map[string]struct{})
 	for _, statement := range block.List {
+		if declaration, ok := statement.(*ast.DeclStmt); ok {
+			recordStructTypes(declaration.Decl, structTypes)
+		}
 		if assignment, ok := statement.(*ast.AssignStmt); ok {
-			if name, ok := nonEmptyStructSliceAssignment(assignment); ok {
+			if name, ok := nonEmptyStructSliceAssignment(assignment, structTypes); ok {
 				tables[name] = struct{}{}
 			}
 		}
@@ -272,7 +312,25 @@ func blockIsTableDriven(block *ast.BlockStmt, testingParameter string) bool {
 	return false
 }
 
-func nonEmptyStructSliceAssignment(assignment *ast.AssignStmt) (string, bool) {
+func recordStructTypes(declaration ast.Decl, structTypes map[string]struct{}) {
+	general, ok := declaration.(*ast.GenDecl)
+	if !ok || general.Tok != token.TYPE {
+		return
+	}
+	for _, specification := range general.Specs {
+		typeSpecification, ok := specification.(*ast.TypeSpec)
+		if !ok {
+			continue
+		}
+		if _, ok := typeSpecification.Type.(*ast.StructType); ok {
+			structTypes[typeSpecification.Name.Name] = struct{}{}
+		} else {
+			delete(structTypes, typeSpecification.Name.Name)
+		}
+	}
+}
+
+func nonEmptyStructSliceAssignment(assignment *ast.AssignStmt, structTypes map[string]struct{}) (string, bool) {
 	if assignment.Tok != token.DEFINE || len(assignment.Lhs) != 1 || len(assignment.Rhs) != 1 {
 		return "", false
 	}
@@ -288,7 +346,13 @@ func nonEmptyStructSliceAssignment(assignment *ast.AssignStmt) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if _, ok := tableType.Elt.(*ast.StructType); !ok {
+	switch element := tableType.Elt.(type) {
+	case *ast.StructType:
+	case *ast.Ident:
+		if _, ok := structTypes[element.Name]; !ok {
+			return "", false
+		}
+	default:
 		return "", false
 	}
 	return identifier.Name, true

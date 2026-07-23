@@ -6,7 +6,7 @@ build:
 	CGO_ENABLED=0 go build ./...
 
 test:
-	go test ./... -race
+	CGO_ENABLED=1 go test ./... -race
 
 test-unit:
 	CGO_ENABLED=0 go test ./...

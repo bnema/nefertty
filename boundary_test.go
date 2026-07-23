@@ -50,6 +50,7 @@ func TestFindImportViolations(t *testing.T) {
 					{"internal/domain/forbidden.go", "package domain\nimport \"github.com/example/thirdparty\"\n"},
 					{"internal/domain/cgo.go", "package domain\nimport \"C\"\n"},
 					{"internal/domain/ports.go", "package domain\nimport \"github.com/bnema/nefertty/internal/ports\"\n"},
+					{"internal/domain/mock_test.go", "package domain_test\nimport \"github.com/bnema/nefertty/internal/ports/mocks\"\n"},
 					{"internal/ports/allowed.go", "package ports\nimport (\n \"github.com/bnema/nefertty/internal/ports\"\n \"github.com/bnema/nefertty/internal/domain\"\n)\n"},
 					{"internal/ports/forbidden.go", "package ports\nimport \"github.com/bnema/nefertty/internal/usecase\"\n"},
 					{"internal/usecase/allowed.go", "package usecase\nimport (\n \"github.com/bnema/nefertty/internal/usecase\"\n \"github.com/bnema/nefertty/internal/ports\"\n \"github.com/bnema/nefertty/internal/domain\"\n)\n"},
@@ -65,6 +66,7 @@ func TestFindImportViolations(t *testing.T) {
 					{"cmd/nefertty/third_party.go", "package main\nimport \"github.com/example/thirdparty\"\n"},
 					{"cmd/nefertty/raw_stdlib.go", "package main\nimport `fmt`\n"},
 					{"cmd/nefertty/forbidden.go", "package main\nimport \"github.com/bnema/nefertty/internal/domain\"\n"},
+					{"cmd/nefertty/mock_test.go", "package main\nimport \"github.com/bnema/nefertty/internal/ports/mocks\"\n"},
 				} {
 					path := filepath.Join(root, file.path)
 					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -81,10 +83,12 @@ func TestFindImportViolations(t *testing.T) {
 				}
 				want := []importViolation{
 					{file: "cmd/nefertty/forbidden.go", importPath: "github.com/bnema/nefertty/internal/domain"},
+					{file: "cmd/nefertty/mock_test.go", importPath: "github.com/bnema/nefertty/internal/ports/mocks"},
 					{file: "cmd/nefertty/third_party.go", importPath: "github.com/example/thirdparty"},
 					{file: "internal/adapters/forbidden.go", importPath: "github.com/bnema/nefertty/internal/usecase"},
 					{file: "internal/domain/cgo.go", importPath: "C"},
 					{file: "internal/domain/forbidden.go", importPath: "github.com/example/thirdparty"},
+					{file: "internal/domain/mock_test.go", importPath: "github.com/bnema/nefertty/internal/ports/mocks"},
 					{file: "internal/domain/ports.go", importPath: "github.com/bnema/nefertty/internal/ports"},
 					{file: "internal/ports/forbidden.go", importPath: "github.com/bnema/nefertty/internal/usecase"},
 					{file: "internal/ports/mocks/self_test.go", importPath: "github.com/bnema/nefertty/internal/ports/mocks"},

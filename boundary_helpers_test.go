@@ -112,7 +112,8 @@ func architectureLayer(rel string) string {
 func importAllowed(layer, file, importPath string) bool {
 	const portsMocksPath = modulePath + "/internal/ports/mocks"
 	if importPath == portsMocksPath {
-		return strings.HasSuffix(file, "_test.go") && !strings.HasPrefix(file, "internal/ports/mocks/")
+		mockEligibleLayer := layer == "ports" || layer == "usecase" || layer == "adapters" || layer == "app"
+		return mockEligibleLayer && strings.HasSuffix(file, "_test.go") && !strings.HasPrefix(file, "internal/ports/mocks/")
 	}
 
 	if !strings.HasPrefix(importPath, modulePath+"/internal/") {
