@@ -26,6 +26,31 @@ func TestStoreCommit(t *testing.T) {
 	}
 }
 
+func TestPrepareCommitRejectsOversizedIntentBatch(t *testing.T) {
+	tests := []struct {
+		name  string
+		count int
+		want  ports.ErrorCode
+	}{
+		{name: "one entry above outbox count limit", count: maxOutboxEntries + 1, want: ports.LimitExceeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := testCommit(t)
+			req.Intents = make([]domain.PTYIntent, tt.count)
+			for index := range req.Intents {
+				req.Intents[index] = domain.SpawnPTY{
+					ID:     domain.IntentID{Revision: 1, Ordinal: uint32(index)},
+					LeafID: 1,
+					PTYID:  2,
+				}
+			}
+			_, err := prepareCommit(req)
+			requireStoreCode(t, err, tt.want)
+		})
+	}
+}
+
 func TestStoreIntegrityMatrix(t *testing.T) {
 	tests := []struct {
 		name  string

@@ -27,8 +27,12 @@ func prepareCommit(req ports.CommitRequest) (preparedCommit, error) {
 	if err != nil {
 		return preparedCommit{}, err
 	}
+	if len(req.Intents) > maxOutboxEntries {
+		return preparedCommit{}, ports.NewError(ports.LimitExceeded, nil)
+	}
 	prepared := preparedCommit{snapshot: snapshot, allocator: allocator, intents: make([]preparedIntent, 0, len(req.Intents))}
 	var previous domain.IntentID
+	intentBytes := 0
 	for index, intent := range req.Intents {
 		value, e := encodeIntent(intent)
 		if e != nil {
@@ -41,7 +45,12 @@ func prepareCommit(req ports.CommitRequest) (preparedCommit, error) {
 		if index > 0 && compareIntentID(id, previous) <= 0 {
 			return preparedCommit{}, ports.NewError(ports.IntentCollision, nil)
 		}
-		prepared.intents = append(prepared.intents, preparedIntent{encodeIntentID(id), value})
+		key := encodeIntentID(id)
+		intentBytes += len(key) + len(value)
+		if !outboxWithinLimits(index+1, intentBytes) {
+			return preparedCommit{}, ports.NewError(ports.LimitExceeded, nil)
+		}
+		prepared.intents = append(prepared.intents, preparedIntent{key, value})
 		previous = id
 	}
 	return prepared, nil
