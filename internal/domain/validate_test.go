@@ -1,4 +1,4 @@
-package session
+package domain
 
 import (
 	"errors"
@@ -24,22 +24,34 @@ func requireValidationErrors(t *testing.T, got, want []ValidationError) {
 }
 
 func TestValidationErrorsErrorIncludesContext(t *testing.T) {
-	errs := ValidationErrors{{Code: ValidationFocusNotOwned, Monitor: 1, Screen: 2, Node: 3, Related: 4}}
-	want := "snapshot validation failed: focus_not_owned(monitor=1,screen=2,node=3,related=4)"
-	if got := errs.Error(); got != want {
-		t.Fatalf("ValidationErrors.Error() = %q, want %q", got, want)
+	for _, tt := range []struct{ name string }{{name: "ValidationErrorsErrorIncludesContext"}} {
+		t.Run(tt.name, func(t *testing.T) {
+
+			errs := ValidationErrors{{Code: ValidationFocusNotOwned, Monitor: 1, Screen: 2, Node: 3, Related: 4}}
+			want := "snapshot validation failed: focus_not_owned(monitor=1,screen=2,node=3,related=4)"
+			if got := errs.Error(); got != want {
+				t.Fatalf("ValidationErrors.Error() = %q, want %q", got, want)
+			}
+
+		})
 	}
 }
 
 func TestValidateCanonicalCandidate(t *testing.T) {
-	candidate := validCandidate()
-	requireValidationErrors(t, Validate(candidate), nil)
-	snapshot, err := NewSnapshot(7, candidate.monitors)
-	if err != nil {
-		t.Fatalf("NewSnapshot(): %v", err)
-	}
-	if snapshot.Revision() != 7 {
-		t.Errorf("Revision() = %d, want 7", snapshot.Revision())
+	for _, tt := range []struct{ name string }{{name: "ValidateCanonicalCandidate"}} {
+		t.Run(tt.name, func(t *testing.T) {
+
+			candidate := validCandidate()
+			requireValidationErrors(t, Validate(candidate), nil)
+			snapshot, err := NewSnapshot(7, candidate.monitors)
+			if err != nil {
+				t.Fatalf("NewSnapshot(): %v", err)
+			}
+			if snapshot.Revision() != 7 {
+				t.Errorf("Revision() = %d, want 7", snapshot.Revision())
+			}
+
+		})
 	}
 }
 
@@ -312,60 +324,72 @@ func TestValidatePrecedenceAndTraversal(t *testing.T) {
 }
 
 func TestValidateDeterministicDeepAndNonMutating(t *testing.T) {
-	snapshot := validCandidate()
-	snapshot.monitors[0].screens[0].root.split.first.shell.pty = 0
-	snapshot.monitors[0].screens[0].focus = 9
-	want := []ValidationError{
-		{Code: ValidationZeroPTY, Monitor: 1, Screen: 2, Node: 5, Related: 0},
-		{Code: ValidationFocusNotOwned, Monitor: 1, Screen: 2, Node: 0, Related: 9},
-	}
-	first, second := Validate(snapshot), Validate(snapshot)
-	requireValidationErrors(t, first, want)
-	requireValidationErrors(t, second, want)
-	if snapshot.monitors[0].screens[0].root.split.first.shell.pty != 0 {
-		t.Fatal("Validate mutated input")
-	}
+	for _, tt := range []struct{ name string }{{name: "ValidateDeterministicDeepAndNonMutating"}} {
+		t.Run(tt.name, func(t *testing.T) {
 
-	const splitCount = 10_000
-	leaf := NewShellNode(10_003, 30_003)
-	builtSplits := 0
-	for index := splitCount - 1; index >= 0; index-- {
-		leaf = NewSplitNode(ObjectID(index+3), AxisHorizontal, 5000, leaf, NewShellNode(ObjectID(index+10_004), ObjectID(index+30_004)))
-		builtSplits++
+			snapshot := validCandidate()
+			snapshot.monitors[0].screens[0].root.split.first.shell.pty = 0
+			snapshot.monitors[0].screens[0].focus = 9
+			want := []ValidationError{
+				{Code: ValidationZeroPTY, Monitor: 1, Screen: 2, Node: 5, Related: 0},
+				{Code: ValidationFocusNotOwned, Monitor: 1, Screen: 2, Node: 0, Related: 9},
+			}
+			first, second := Validate(snapshot), Validate(snapshot)
+			requireValidationErrors(t, first, want)
+			requireValidationErrors(t, second, want)
+			if snapshot.monitors[0].screens[0].root.split.first.shell.pty != 0 {
+				t.Fatal("Validate mutated input")
+			}
+
+			const splitCount = 10_000
+			leaf := NewShellNode(10_003, 30_003)
+			builtSplits := 0
+			for index := splitCount - 1; index >= 0; index-- {
+				leaf = NewSplitNode(ObjectID(index+3), AxisHorizontal, 5000, leaf, NewShellNode(ObjectID(index+10_004), ObjectID(index+30_004)))
+				builtSplits++
+			}
+			if builtSplits != splitCount {
+				t.Fatalf("built splits = %d, want %d", builtSplits, splitCount)
+			}
+			deep := &Snapshot{monitors: []Monitor{{id: 1, screens: []Screen{{id: 2, root: leaf, focus: 10_003}}, activeScreen: 2}}}
+			requireValidationErrors(t, Validate(deep), nil)
+
+		})
 	}
-	if builtSplits != splitCount {
-		t.Fatalf("built splits = %d, want %d", builtSplits, splitCount)
-	}
-	deep := &Snapshot{monitors: []Monitor{{id: 1, screens: []Screen{{id: 2, root: leaf, focus: 10_003}}, activeScreen: 2}}}
-	requireValidationErrors(t, Validate(deep), nil)
 }
 
 func TestNewSnapshotDeepCopiesInputs(t *testing.T) {
-	candidate := validCandidate()
-	snapshot, err := NewSnapshot(7, candidate.monitors)
-	if err != nil {
-		t.Fatal(err)
+	for _, tt := range []struct{ name string }{{name: "NewSnapshotDeepCopiesInputs"}} {
+		t.Run(tt.name, func(t *testing.T) {
+
+			candidate := validCandidate()
+			snapshot, err := NewSnapshot(7, candidate.monitors)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate.monitors[0].id = 9
+			candidate.monitors[0].screens[0].id = 10
+			candidate.monitors[0].screens[0].root.split.first.id = 11
+			candidate.monitors[0].screens[0].root.split.first.shell.pty = 12
+			candidate.monitors[0].outputBindingHint.connector = "changed"
+			candidate.monitors[0].outputBindingHint.fingerprint.make = "changed"
+			got := snapshot.Monitors()[0]
+			first, _ := got.Screens()[0].Root().Children()
+			if got.ID() != 1 || got.Screens()[0].ID() != 2 || first.ID() != 5 || first.PTY() != 50 || got.OutputBindingHint().Connector() != "DP-1" || got.OutputBindingHint().Fingerprint().Make() != "Acme" {
+				t.Fatalf("snapshot shares input: %#v", got)
+			}
+			var validationErrs ValidationErrors
+			if _, ok := any(validationErrs).(error); !ok {
+				t.Fatal("ValidationErrors must implement error")
+			}
+			if _, err := NewSnapshot(0, []Monitor{{id: 0}}); !errors.As(err, &validationErrs) {
+				t.Fatalf("NewSnapshot invalid error = %v, want ValidationErrors", err)
+			}
+			requireValidationErrors(t, []ValidationError(validationErrs), []ValidationError{
+				{Code: ValidationZeroID, Monitor: 0, Screen: 0, Node: 0, Related: 0},
+				{Code: ValidationActiveScreenNotOwned, Monitor: 0, Screen: 0, Node: 0, Related: 0},
+			})
+
+		})
 	}
-	candidate.monitors[0].id = 9
-	candidate.monitors[0].screens[0].id = 10
-	candidate.monitors[0].screens[0].root.split.first.id = 11
-	candidate.monitors[0].screens[0].root.split.first.shell.pty = 12
-	candidate.monitors[0].outputBindingHint.connector = "changed"
-	candidate.monitors[0].outputBindingHint.fingerprint.make = "changed"
-	got := snapshot.Monitors()[0]
-	first, _ := got.Screens()[0].Root().Children()
-	if got.ID() != 1 || got.Screens()[0].ID() != 2 || first.ID() != 5 || first.PTY() != 50 || got.OutputBindingHint().Connector() != "DP-1" || got.OutputBindingHint().Fingerprint().Make() != "Acme" {
-		t.Fatalf("snapshot shares input: %#v", got)
-	}
-	var validationErrs ValidationErrors
-	if _, ok := any(validationErrs).(error); !ok {
-		t.Fatal("ValidationErrors must implement error")
-	}
-	if _, err := NewSnapshot(0, []Monitor{{id: 0}}); !errors.As(err, &validationErrs) {
-		t.Fatalf("NewSnapshot invalid error = %v, want ValidationErrors", err)
-	}
-	requireValidationErrors(t, []ValidationError(validationErrs), []ValidationError{
-		{Code: ValidationZeroID, Monitor: 0, Screen: 0, Node: 0, Related: 0},
-		{Code: ValidationActiveScreenNotOwned, Monitor: 0, Screen: 0, Node: 0, Related: 0},
-	})
 }

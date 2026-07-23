@@ -1,4 +1,4 @@
-package session
+package domain
 
 func (n *LayoutNode) ID() ObjectID {
 	if n == nil {

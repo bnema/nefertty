@@ -1,4 +1,4 @@
-package session
+package domain
 
 // LayoutNode is a candidate node in a screen layout tree.
 type LayoutNode struct {
