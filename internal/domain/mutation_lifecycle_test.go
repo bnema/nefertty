@@ -49,6 +49,31 @@ func TestReduceLifecycleMatrix(t *testing.T) {
 			_, err = Reduce(snapshot, NewIDAllocator(0), VersionedCommand{Command: command})
 			requireReduceCode(t, err, ReduceNotFound)
 		}},
+		{name: "activate changes or reapplies the active screen", check: func(t *testing.T) {
+			cases := []struct {
+				name   string
+				screen ObjectID
+			}{
+				{name: "change", screen: 3},
+				{name: "active screen no-op", screen: 2},
+			}
+			for _, item := range cases {
+				t.Run(item.name, func(t *testing.T) {
+					snapshot := mustSnapshot(t, 7, []Monitor{NewMonitor(1, []Screen{NewScreen(2, nil, 0), NewScreen(3, nil, 0)}, 2, nil)})
+					command, err := NewActivateScreen(1, item.screen)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, err := Reduce(snapshot, NewIDAllocator(4), VersionedCommand{ExpectedRevision: 7, Command: command})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got.Snapshot.Revision() != 8 || got.Snapshot.Monitors()[0].ActiveScreen() != item.screen {
+						t.Fatalf("revision/active screen = %d/%d", got.Snapshot.Revision(), got.Snapshot.Monitors()[0].ActiveScreen())
+					}
+				})
+			}
+		}},
 		{name: "activate enforces ownership", check: func(t *testing.T) {
 			snapshot := mustSnapshot(t, 0, []Monitor{NewMonitor(1, []Screen{NewScreen(2, nil, 0)}, 2, nil), NewMonitor(3, []Screen{NewScreen(4, nil, 0)}, 4, nil)})
 			command, err := NewActivateScreen(1, 4)
@@ -111,6 +136,32 @@ func TestReduceLifecycleMatrix(t *testing.T) {
 			got, err := Reduce(snapshot, NewIDAllocator(3), VersionedCommand{Command: command})
 			if err != nil || len(got.Snapshot.Monitors()) != 0 {
 				t.Fatalf("remove failed: %v", err)
+			}
+		}},
+		{name: "equivalent binding hint reapplies independently", check: func(t *testing.T) {
+			original := NewOutputBindingHint(NewOutputFingerprint("make", "model", "serial"), "connector")
+			snapshot := mustSnapshot(t, 11, []Monitor{NewMonitor(1, []Screen{NewScreen(2, nil, 0)}, 2, original)})
+			before := snapshotDigest(snapshot)
+			reapplied := NewOutputBindingHint(NewOutputFingerprint("make", "model", "serial"), "connector")
+			command, err := NewSetOutputBindingHint(1, reapplied)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Reduce(snapshot, NewIDAllocator(3), VersionedCommand{ExpectedRevision: 11, Command: command})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Snapshot.Revision() != 12 || !reflect.DeepEqual(got.Snapshot.Monitors()[0].OutputBindingHint(), original) {
+				t.Fatalf("revision/hint = %d/%#v", got.Snapshot.Revision(), got.Snapshot.Monitors()[0].OutputBindingHint())
+			}
+			reapplied.connector = "changed"
+			reapplied.fingerprint.serial = "changed"
+			if !reflect.DeepEqual(got.Snapshot.Monitors()[0].OutputBindingHint(), original) {
+				t.Fatal("candidate hint aliases reapplied input")
+			}
+			got.Snapshot.monitors[0].outputBindingHint.connector = "candidate change"
+			if !reflect.DeepEqual(snapshot, before) {
+				t.Fatal("input snapshot aliases candidate hint")
 			}
 		}},
 		{name: "binding hint is deeply copied and can clear", check: func(t *testing.T) {

@@ -178,29 +178,57 @@ func TestReduceSameAxisGroups(t *testing.T) {
 		name  string
 		check func(*testing.T)
 	}{
-		{name: "repeated right splits flatten and equalize", check: func(t *testing.T) {
-			first, err := NewSplitLeaf(3, PlacementRight)
-			if err != nil {
-				t.Fatal(err)
+		{name: "repeated directional splits flatten focus and equalize", check: func(t *testing.T) {
+			sequences := []struct {
+				name        string
+				placement   Placement
+				axis        Axis
+				order       []ObjectID
+				rootRatio   SplitRatio
+				nestedFirst bool
+			}{
+				{name: "left", placement: PlacementLeft, axis: AxisHorizontal, order: []ObjectID{9, 6, 3}, rootRatio: 6667, nestedFirst: true},
+				{name: "right", placement: PlacementRight, axis: AxisHorizontal, order: []ObjectID{3, 6, 9}, rootRatio: 3333},
+				{name: "above", placement: PlacementAbove, axis: AxisVertical, order: []ObjectID{9, 6, 3}, rootRatio: 6667, nestedFirst: true},
+				{name: "below", placement: PlacementBelow, axis: AxisVertical, order: []ObjectID{3, 6, 9}, rootRatio: 3333},
 			}
-			one, err := Reduce(oneLeafSnapshot(t, 0), NewIDAllocator(5), VersionedCommand{Command: first})
-			if err != nil {
-				t.Fatal(err)
-			}
-			second, err := NewSplitLeaf(6, PlacementRight)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := Reduce(one.Snapshot, one.Allocator, VersionedCommand{ExpectedRevision: 1, Command: second})
-			if err != nil {
-				t.Fatal(err)
-			}
-			root := got.Snapshot.monitors[0].screens[0].root
-			if order := leafOrder(root); !reflect.DeepEqual(order, []ObjectID{3, 6, 9}) {
-				t.Fatalf("order = %v", order)
-			}
-			if root.Ratio() != 3333 || root.split.second.Ratio() != 5000 || got.Snapshot.monitors[0].screens[0].focus != 9 {
-				t.Fatalf("ratios/focus = %d/%d/%d", root.Ratio(), root.split.second.Ratio(), got.Snapshot.monitors[0].screens[0].focus)
+			for _, sequence := range sequences {
+				t.Run(sequence.name, func(t *testing.T) {
+					first, err := NewSplitLeaf(3, sequence.placement)
+					if err != nil {
+						t.Fatal(err)
+					}
+					one, err := Reduce(oneLeafSnapshot(t, 0), NewIDAllocator(5), VersionedCommand{Command: first})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if one.Snapshot.monitors[0].screens[0].focus != 6 {
+						t.Fatalf("first split focus = %d, want 6", one.Snapshot.monitors[0].screens[0].focus)
+					}
+					second, err := NewSplitLeaf(6, sequence.placement)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, err := Reduce(one.Snapshot, one.Allocator, VersionedCommand{ExpectedRevision: 1, Command: second})
+					if err != nil {
+						t.Fatal(err)
+					}
+					root := got.Snapshot.monitors[0].screens[0].root
+					if root.Axis() != sequence.axis {
+						t.Fatalf("axis = %d, want %d", root.Axis(), sequence.axis)
+					}
+					if order := leafOrder(root); !reflect.DeepEqual(order, sequence.order) {
+						t.Fatalf("order = %v, want %v", order, sequence.order)
+					}
+					nested := root.split.second
+					if sequence.nestedFirst {
+						nested = root.split.first
+					}
+					focus := got.Snapshot.monitors[0].screens[0].focus
+					if root.Ratio() != sequence.rootRatio || nested.Ratio() != 5000 || focus != 9 {
+						t.Fatalf("ratios/focus = %d/%d/%d, want %d/5000/9", root.Ratio(), nested.Ratio(), focus, sequence.rootRatio)
+					}
+				})
 			}
 		}},
 		{name: "insertion before middle keeps requested flattened order", check: func(t *testing.T) {
