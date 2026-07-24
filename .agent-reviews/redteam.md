@@ -2,7 +2,7 @@
 
 ## Vev-aligned hexagonal architecture
 
-NeferTTY keeps thin `cmd` executables, uses `internal/app` as the composition root, and directs dependencies through `usecase` and `ports` toward `adapters`. The canonical model remains in the pure `internal/domain` package. Import-boundary tests enforce this direction.
+NeferTTY keeps thin `cmd` executables with dependency direction `cmd` → `internal/app` → `usecase` → `ports`. Adapters implement ports, and `internal/app` wires those adapters to usecases. The canonical model remains in the pure `internal/domain` package. Import-boundary tests enforce this direction.
 
 Cross-layer interfaces live in `internal/ports`; Mockery v3.7.1 generates their test doubles. Go tests are table-driven, and handwritten fakes, stubs, and mocks are excluded. This convention adds ceremony but keeps layer ownership and test behavior explicit.
 

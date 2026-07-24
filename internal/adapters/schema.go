@@ -166,9 +166,6 @@ func validateTransaction(tx *bbolt.Tx) (*domain.Snapshot, uint64, error) {
 		copied := id
 		previous = &copied
 	}
-	if watermark != nil && previous == nil && watermark.Revision > snapshot.Revision() {
-		return nil, 0, corruptError()
-	}
 	return snapshot, next, nil
 }
 

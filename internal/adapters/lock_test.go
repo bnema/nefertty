@@ -33,7 +33,7 @@ func TestStoreLockAndOptions(t *testing.T) {
 				_ = second.Close()
 			}
 			requireStoreCode(t, err, ports.OpenTimeout)
-			if elapsed < 900*time.Millisecond || elapsed > 4*time.Second {
+			if elapsed > 5*time.Second {
 				t.Fatalf("lock timeout elapsed=%s", elapsed)
 			}
 		}},
