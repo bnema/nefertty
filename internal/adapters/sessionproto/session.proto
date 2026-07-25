@@ -1,0 +1,213 @@
+syntax = "proto3";
+
+package nefertty.session.v1;
+
+option go_package = "github.com/bnema/nefertty/internal/adapters/sessionproto";
+
+enum Capability {
+  CAPABILITY_UNSPECIFIED = 0;
+  SESSION_COMMANDS = 1;
+  PTY_IO = 2;
+  RAW_REPLAY = 3;
+  RUNTIME_ERRORS = 4;
+  TERMINAL_SNAPSHOT = 5;
+  TERMINAL_DAMAGE = 6;
+}
+
+enum Placement {
+  PLACEMENT_UNSPECIFIED = 0;
+  PLACEMENT_LEFT = 1;
+  PLACEMENT_RIGHT = 2;
+  PLACEMENT_ABOVE = 3;
+  PLACEMENT_BELOW = 4;
+}
+
+enum RuntimeErrorCode {
+  RUNTIME_ERROR_CODE_UNSPECIFIED = 0;
+  PTY_UNAVAILABLE = 1;
+  PTY_NOT_FOUND = 2;
+  RUNTIME_INVARIANT = 3;
+  RUNTIME_OVERFLOW = 4;
+  RUNTIME_RECOVERY_REQUIRED = 5;
+  PROTOCOL_VIOLATION = 6;
+  CLIENT_BUSY = 7;
+}
+
+enum RuntimeStateValue {
+  RUNTIME_STATE_VALUE_UNSPECIFIED = 0;
+  RUNTIME_READY = 1;
+  RUNTIME_DEGRADED = 2;
+  RUNTIME_RECOVERY_REQUIRED_STATE = 3;
+}
+
+message ClientEnvelope {
+  uint64 request_id = 1;
+  oneof body {
+    Hello hello = 10;
+    ApplyCommand apply_command = 11;
+    WritePTY write_pty = 12;
+    ResizePTY resize_pty = 13;
+    Ping ping = 14;
+    Disconnect disconnect = 15;
+  }
+}
+
+message ServerEnvelope {
+  uint64 response_to = 1;
+  uint64 event_sequence = 2;
+  oneof body {
+    Welcome welcome = 10;
+    Error error = 11;
+    CommandResult command_result = 12;
+    SnapshotBegin snapshot_begin = 13;
+    SnapshotChunk snapshot_chunk = 14;
+    SnapshotEnd snapshot_end = 15;
+    PTYStatus pty_status = 16;
+    ReplayBegin replay_begin = 17;
+    PTYOutput pty_output = 18;
+    ReplayEnd replay_end = 19;
+    PTYExited pty_exited = 20;
+    RuntimeState runtime_state = 21;
+    SyncComplete sync_complete = 22;
+    Pong pong = 23;
+    Busy busy = 24;
+  }
+}
+
+message Hello {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  bytes client_nonce = 3;
+  repeated Capability capabilities = 4;
+}
+
+message Welcome {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  bytes server_nonce = 3;
+  uint64 server_generation = 4;
+  repeated Capability capabilities = 5;
+}
+
+message Busy {}
+
+message Error {
+  RuntimeErrorCode code = 1;
+}
+
+message CommandResult {
+  uint64 revision = 1;
+  string error_code = 2;
+}
+
+message ApplyCommand {
+  uint64 expected_revision = 1;
+  oneof command {
+    CreateMonitor create_monitor = 10;
+    CreateScreen create_screen = 11;
+    ActivateScreen activate_screen = 12;
+    RemoveScreen remove_screen = 13;
+    RemoveMonitor remove_monitor = 14;
+    SetOutputBindingHint set_output_binding_hint = 15;
+    CreateLeaf create_leaf = 16;
+    SplitLeaf split_leaf = 17;
+    ResizeSplit resize_split = 18;
+    SetFocusedLeaf set_focused_leaf = 19;
+    CloseLeaf close_leaf = 20;
+    MoveSubtree move_subtree = 21;
+  }
+}
+
+message CreateMonitor {}
+message CreateScreen { uint64 monitor_id = 1; }
+message ActivateScreen { uint64 monitor_id = 1; uint64 screen_id = 2; }
+message RemoveScreen { uint64 screen_id = 1; }
+message RemoveMonitor { uint64 monitor_id = 1; }
+
+message OutputFingerprint {
+  string make = 1;
+  string model = 2;
+  string serial = 3;
+}
+
+message OutputBindingHint {
+  OutputFingerprint fingerprint = 1;
+  string connector = 2;
+}
+
+message SetOutputBindingHint {
+  uint64 monitor_id = 1;
+  OutputBindingHint hint = 2;
+}
+
+message CreateLeaf { uint64 screen_id = 1; }
+message SplitLeaf { uint64 target_id = 1; Placement placement = 2; }
+message ResizeSplit { uint64 split_id = 1; uint32 ratio_ten_thousandths = 2; }
+message SetFocusedLeaf { uint64 screen_id = 1; uint64 leaf_id = 2; }
+message CloseLeaf { uint64 leaf_id = 1; }
+
+message RelativeDestination { uint64 target_id = 1; Placement placement = 2; }
+message EmptyScreenDestination { uint64 screen_id = 1; }
+message MoveSubtree {
+  uint64 source_id = 1;
+  oneof destination {
+    RelativeDestination relative = 2;
+    EmptyScreenDestination empty_screen = 3;
+  }
+}
+
+message WritePTY { uint64 pty_id = 1; bytes data = 2; }
+message ResizePTY { uint64 pty_id = 1; uint32 rows = 2; uint32 cols = 3; }
+message Ping { bytes nonce = 1; }
+message Disconnect {}
+message Pong { bytes nonce = 1; }
+
+message SnapshotBegin {
+  uint64 revision = 1;
+  uint64 total_bytes = 2;
+  bytes sha256 = 3;
+}
+message SnapshotChunk { uint64 offset = 1; bytes data = 2; }
+message SnapshotEnd {}
+
+message Snapshot {
+  uint64 revision = 1;
+  repeated Monitor monitors = 2;
+}
+message Monitor {
+  uint64 id = 1;
+  repeated Screen screens = 2;
+  uint64 active_screen_id = 3;
+  OutputBindingHint output_binding_hint = 4;
+}
+message Screen { uint64 id = 1; LayoutNode root = 2; uint64 focus_id = 3; }
+message LayoutNode {
+  uint64 id = 1;
+  oneof node {
+    ShellNode shell = 2;
+    SplitNode split = 3;
+  }
+}
+message ShellNode { uint64 pty_id = 1; }
+message SplitNode { PlacementAxis axis = 1; uint32 ratio_ten_thousandths = 2; LayoutNode first = 3; LayoutNode second = 4; }
+enum PlacementAxis { PLACEMENT_AXIS_UNSPECIFIED = 0; PLACEMENT_AXIS_HORIZONTAL = 1; PLACEMENT_AXIS_VERTICAL = 2; }
+
+message PTYStatus {
+  uint64 leaf_id = 1;
+  uint64 pty_id = 2;
+  sint64 pid = 3;
+  sint64 pgid = 4;
+  uint32 rows = 5;
+  uint32 cols = 6;
+}
+message ReplayBegin {
+  uint64 pty_id = 1;
+  uint64 first_offset = 2;
+  uint64 next_offset = 3;
+  bool truncated = 4;
+}
+message PTYOutput { uint64 pty_id = 1; uint64 offset = 2; bytes data = 3; }
+message ReplayEnd { uint64 pty_id = 1; }
+message PTYExited { uint64 leaf_id = 1; uint64 pty_id = 2; sint64 exit_code = 3; bool signaled = 4; }
+message RuntimeState { RuntimeStateValue state = 1; RuntimeErrorCode error_code = 2; }
+message SyncComplete { uint64 event_sequence = 1; }

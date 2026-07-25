@@ -1,6 +1,12 @@
-.PHONY: build test test-unit vet fmt fmt-check mocks check
+.PHONY: build test test-unit vet fmt fmt-check mocks proto proto-check check
 
 MOCKERY_VERSION := v3.7.1
+PROTOC ?= protoc
+PROTOC_GEN_GO ?= protoc-gen-go
+PROTOC_VERSION := libprotoc 35.1
+PROTOC_GEN_GO_VERSION := protoc-gen-go v1.36.11
+PROTO_SRC := internal/adapters/sessionproto/session.proto
+PROTO_GO := internal/adapters/sessionproto/session.pb.go
 
 build:
 	CGO_ENABLED=0 go build ./...
@@ -15,12 +21,13 @@ vet:
 	CGO_ENABLED=0 go vet ./...
 
 fmt:
-	goimports -w .
+	goimports -w $$(find . -name '*.go' -not -name '*.pb.go' -print)
 
 fmt-check:
 	@command -v goimports >/dev/null 2>&1 || { echo "goimports required; install with: go install golang.org/x/tools/cmd/goimports@latest" >&2; exit 1; }; \
-		test -z "$$(goimports -l .)" || \
-		(echo "goimports required for:"; goimports -l .; exit 1)
+		files="$$(find . -name '*.go' -not -name '*.pb.go' -print)"; \
+		test -z "$$(goimports -l $$files)" || \
+		(echo "goimports required for:"; goimports -l $$files; exit 1)
 
 mocks:
 	@version="$$(mockery version 2>/dev/null || true)"; \
@@ -30,4 +37,12 @@ mocks:
 	fi
 	mockery
 
-check: fmt-check build test-unit vet
+proto:
+	test "$$($(PROTOC) --version)" = "$(PROTOC_VERSION)"
+	test "$$($(PROTOC_GEN_GO) --version)" = "$(PROTOC_GEN_GO_VERSION)"
+	$(PROTOC) --go_out=. --go_opt=paths=source_relative $(PROTO_SRC)
+
+proto-check: proto
+	git diff --exit-code -- $(PROTO_GO)
+
+check: proto-check fmt-check build test-unit vet
