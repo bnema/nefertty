@@ -71,6 +71,34 @@ func TestEnvelopeMetadataFieldNumbers(t *testing.T) {
 	}
 }
 
+func TestRuntimeStateFieldNumbers(t *testing.T) {
+	tests := []struct {
+		name     string
+		want     protoreflect.FieldNumber
+		wantKind protoreflect.Kind
+	}{
+		{name: "state", want: 1, wantKind: protoreflect.EnumKind},
+		{name: "error_code", want: 2, wantKind: protoreflect.EnumKind},
+		{name: "retry_after_millis", want: 3, wantKind: protoreflect.Uint64Kind},
+		{name: "persistence_error_code", want: 4, wantKind: protoreflect.StringKind},
+	}
+	message := File_internal_adapters_sessionproto_session_proto.Messages().ByName("RuntimeState")
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			field := message.Fields().ByName(protoreflect.Name(test.name))
+			if field == nil {
+				t.Fatalf("field %q is missing", test.name)
+			}
+			if got := field.Number(); got != test.want {
+				t.Fatalf("field %q number = %d, want %d", test.name, got, test.want)
+			}
+			if got := field.Kind(); got != test.wantKind {
+				t.Fatalf("field %q kind = %s, want %s", test.name, got, test.wantKind)
+			}
+		})
+	}
+}
+
 func TestRuntimeErrorCodeDescriptor(t *testing.T) {
 	enum := File_internal_adapters_sessionproto_session_proto.Enums().ByName("RuntimeErrorCode")
 	tests := []struct {

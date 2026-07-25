@@ -209,5 +209,10 @@ message ReplayBegin {
 message PTYOutput { uint64 pty_id = 1; uint64 offset = 2; bytes data = 3; }
 message ReplayEnd { uint64 pty_id = 1; }
 message PTYExited { uint64 leaf_id = 1; uint64 pty_id = 2; sint64 exit_code = 3; bool signaled = 4; }
-message RuntimeState { RuntimeStateValue state = 1; RuntimeErrorCode error_code = 2; }
+message RuntimeState {
+  RuntimeStateValue state = 1;
+  RuntimeErrorCode error_code = 2;
+  uint64 retry_after_millis = 3;
+  string persistence_error_code = 4;
+}
 message SyncComplete { uint64 event_sequence = 1; }

@@ -3193,11 +3193,13 @@ func (x *PTYExited) GetSignaled() bool {
 }
 
 type RuntimeState struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	State         RuntimeStateValue      `protobuf:"varint,1,opt,name=state,proto3,enum=nefertty.session.v1.RuntimeStateValue" json:"state,omitempty"`
-	ErrorCode     RuntimeErrorCode       `protobuf:"varint,2,opt,name=error_code,json=errorCode,proto3,enum=nefertty.session.v1.RuntimeErrorCode" json:"error_code,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	State                RuntimeStateValue      `protobuf:"varint,1,opt,name=state,proto3,enum=nefertty.session.v1.RuntimeStateValue" json:"state,omitempty"`
+	ErrorCode            RuntimeErrorCode       `protobuf:"varint,2,opt,name=error_code,json=errorCode,proto3,enum=nefertty.session.v1.RuntimeErrorCode" json:"error_code,omitempty"`
+	RetryAfterMillis     uint64                 `protobuf:"varint,3,opt,name=retry_after_millis,json=retryAfterMillis,proto3" json:"retry_after_millis,omitempty"`
+	PersistenceErrorCode string                 `protobuf:"bytes,4,opt,name=persistence_error_code,json=persistenceErrorCode,proto3" json:"persistence_error_code,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *RuntimeState) Reset() {
@@ -3242,6 +3244,20 @@ func (x *RuntimeState) GetErrorCode() RuntimeErrorCode {
 		return x.ErrorCode
 	}
 	return RuntimeErrorCode_RUNTIME_ERROR_CODE_UNSPECIFIED
+}
+
+func (x *RuntimeState) GetRetryAfterMillis() uint64 {
+	if x != nil {
+		return x.RetryAfterMillis
+	}
+	return 0
+}
+
+func (x *RuntimeState) GetPersistenceErrorCode() string {
+	if x != nil {
+		return x.PersistenceErrorCode
+	}
+	return ""
 }
 
 type SyncComplete struct {
@@ -3487,11 +3503,13 @@ const file_internal_adapters_sessionproto_session_proto_rawDesc = "" +
 	"\aleaf_id\x18\x01 \x01(\x04R\x06leafId\x12\x15\n" +
 	"\x06pty_id\x18\x02 \x01(\x04R\x05ptyId\x12\x1b\n" +
 	"\texit_code\x18\x03 \x01(\x12R\bexitCode\x12\x1a\n" +
-	"\bsignaled\x18\x04 \x01(\bR\bsignaled\"\x92\x01\n" +
+	"\bsignaled\x18\x04 \x01(\bR\bsignaled\"\xf6\x01\n" +
 	"\fRuntimeState\x12<\n" +
 	"\x05state\x18\x01 \x01(\x0e2&.nefertty.session.v1.RuntimeStateValueR\x05state\x12D\n" +
 	"\n" +
-	"error_code\x18\x02 \x01(\x0e2%.nefertty.session.v1.RuntimeErrorCodeR\terrorCode\"5\n" +
+	"error_code\x18\x02 \x01(\x0e2%.nefertty.session.v1.RuntimeErrorCodeR\terrorCode\x12,\n" +
+	"\x12retry_after_millis\x18\x03 \x01(\x04R\x10retryAfterMillis\x124\n" +
+	"\x16persistence_error_code\x18\x04 \x01(\tR\x14persistenceErrorCode\"5\n" +
 	"\fSyncComplete\x12%\n" +
 	"\x0eevent_sequence\x18\x01 \x01(\x04R\reventSequence*\x9a\x01\n" +
 	"\n" +

@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/bnema/nefertty/internal/domain"
 )
@@ -29,23 +30,28 @@ const (
 )
 
 // SessionEvent is a post-subscription event with a non-zero, monotonically
-// increasing Sequence. State.Snapshot is immutable domain state.
+// increasing Sequence. State.Snapshot is immutable domain state. Runtime
+// health events expose stable runtime and persistence error codes plus the
+// currently scheduled RetryAfter delay; ready events clear all three values.
 type SessionEvent struct {
-	Sequence uint64
-	Kind     SessionEventKind
-	State    PersistedState
-	Output   PTYOutput
-	Exit     PTYExit
-	Runtime  RuntimeState
-	ErrCode  RuntimeErrorCode
+	Sequence           uint64
+	Kind               SessionEventKind
+	State              PersistedState
+	Output             PTYOutput
+	Exit               PTYExit
+	Runtime            RuntimeState
+	ErrCode            RuntimeErrorCode
+	PersistenceErrCode ErrorCode
+	RetryAfter         time.Duration
 }
 
 // SessionSubscription is an atomic capture of durable state, PTY baseline,
 // and a live-event barrier. Close is idempotent and releases its PTY baseline
 // pins exactly once. Outputs already represented by PTYs().Replays are
 // filtered from Events by their replay NextOffset. Events gives each subscriber
-// its own copy; its byte data is receiver-owned and the producer never mutates
-// or reuses it after publication.
+// its own event value. Immutable snapshots may be shared across subscribers;
+// mutable byte data is receiver-owned and the producer never mutates or reuses
+// it after publication.
 type SessionSubscription interface {
 	State() PersistedState
 	PTYs() PTYBaseline
