@@ -82,7 +82,8 @@ type PTYReplay struct {
 
 // PTYBaseline is a pinned, atomic status and replay view. Statuses and Replays
 // return defensive copies, including every nested replay Data slice. Release is
-// idempotent and releases all replay pins.
+// idempotent, releases all replay pins and retained replay data, and causes all
+// subsequent Replays calls to return nil.
 type PTYBaseline interface {
 	Statuses() []PTYStatus
 	Replays() []PTYReplay
