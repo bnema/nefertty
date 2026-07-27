@@ -28,18 +28,18 @@ func TestReconcilePTYs(t *testing.T) {
 			pty := portsmocks.NewMockPTYRuntime(t)
 			var mu sync.Mutex
 			var order []domain.ObjectID
-			first := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(20), domain.ObjectID(30), defaultPTYSize).
+			first := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(20), domain.ObjectID(30), defaultPTYSize()).
 				Run(func(context.Context, domain.ObjectID, domain.ObjectID, ports.PTYSize) {
 					mu.Lock()
 					order = append(order, 30)
 					mu.Unlock()
-				}).Return(ports.PTYStatus{LeafID: 20, PTYID: 30, Size: defaultPTYSize}, nil).Once()
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(90), defaultPTYSize).
+				}).Return(ports.PTYStatus{LeafID: 20, PTYID: 30, Size: defaultPTYSize()}, nil).Once()
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(90), defaultPTYSize()).
 				Run(func(context.Context, domain.ObjectID, domain.ObjectID, ports.PTYSize) {
 					mu.Lock()
 					order = append(order, 90)
 					mu.Unlock()
-				}).Return(ports.PTYStatus{LeafID: 10, PTYID: 90, Size: defaultPTYSize}, nil).Once().NotBefore(first)
+				}).Return(ports.PTYStatus{LeafID: 10, PTYID: 90, Size: defaultPTYSize()}, nil).Once().NotBefore(first)
 			blockPTYEvents(pty)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
 			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
@@ -64,16 +64,16 @@ func TestReconcilePTYs(t *testing.T) {
 			store.EXPECT().Head().Return(nil, false, nil).Once()
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			first := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			first := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{}, ports.NewRuntimeError(ports.PTYUnavailable, nil)).Once()
 			secondAttempt := make(chan struct{})
-			second := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			second := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Run(func(context.Context, domain.ObjectID, domain.ObjectID, ports.PTYSize) { close(secondAttempt) }).
 				Return(ports.PTYStatus{}, ports.NewRuntimeError(ports.PTYUnavailable, nil)).Once().NotBefore(first)
 			thirdAttempt := make(chan struct{})
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Run(func(context.Context, domain.ObjectID, domain.ObjectID, ports.PTYSize) { close(thirdAttempt) }).
-				Return(ports.PTYStatus{LeafID: 10, PTYID: 20, Size: defaultPTYSize}, nil).Once().NotBefore(second)
+				Return(ports.PTYStatus{LeafID: 10, PTYID: 20, Size: defaultPTYSize()}, nil).Once().NotBefore(second)
 			blockPTYEvents(pty)
 			firstBaseline := replayBaseline(t, 20, 0, nil)
 			secondBaseline := replayBaseline(t, 20, 0, nil)
@@ -133,7 +133,7 @@ func TestReconcilePTYs(t *testing.T) {
 			store, authority := runtimeAuthority(t, initial)
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{LeafID: 11, PTYID: 20}, nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
 			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
@@ -156,7 +156,7 @@ func TestReconcilePTYs(t *testing.T) {
 			store.EXPECT().Head().Return(nil, false, nil).Once().NotBefore(ack)
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{}, errors.New("spawn failed")).Once()
 			pty.EXPECT().Terminate(mock.Anything, domain.ObjectID(20)).Return(nil).Once()
 			blockPTYEvents(pty)

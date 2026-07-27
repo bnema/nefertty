@@ -135,7 +135,7 @@ func TestOutboxWorker(t *testing.T) {
 			store.EXPECT().Head().Run(func() { close(drained) }).Return(nil, false, nil).Once().NotBefore(ack)
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{LeafID: 10, PTYID: 20}, nil).Once()
 			blockPTYEvents(pty)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
@@ -255,10 +255,10 @@ func TestOutboxWorker(t *testing.T) {
 			}).Once().NotBefore(secondAck)
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			reconcileEnsure := pty.EXPECT().Ensure(mock.Anything, spawn.LeafID, spawn.PTYID, defaultPTYSize).
+			reconcileEnsure := pty.EXPECT().Ensure(mock.Anything, spawn.LeafID, spawn.PTYID, defaultPTYSize()).
 				Return(ports.PTYStatus{}, ports.NewRuntimeError(ports.PTYUnavailable, nil)).Once()
-			effectEnsure := pty.EXPECT().Ensure(mock.Anything, spawn.LeafID, spawn.PTYID, defaultPTYSize).
-				Return(ports.PTYStatus{LeafID: spawn.LeafID, PTYID: spawn.PTYID, Size: defaultPTYSize}, nil).Once().NotBefore(reconcileEnsure)
+			effectEnsure := pty.EXPECT().Ensure(mock.Anything, spawn.LeafID, spawn.PTYID, defaultPTYSize()).
+				Return(ports.PTYStatus{LeafID: spawn.LeafID, PTYID: spawn.PTYID, Size: defaultPTYSize()}, nil).Once().NotBefore(reconcileEnsure)
 			blockPTYEvents(pty)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once().NotBefore(effectEnsure)
 			reconcileTimer := portsmocks.NewMockTimer(t)
@@ -307,7 +307,7 @@ func TestOutboxWorker(t *testing.T) {
 			store.EXPECT().Head().Return(intent, true, nil).Once()
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{LeafID: 10, PTYID: 20}, nil).Once()
 			pty.EXPECT().NextEvent(mock.Anything).RunAndReturn(func(ctx context.Context) (ports.PTYEvent, error) {
 				if err := waitForSignal(ctx.Done()); err != nil {
@@ -592,14 +592,14 @@ func TestDualRetryHealthSelection(t *testing.T) {
 			store.EXPECT().Head().Return(nil, false, nil).Once().NotBefore(firstHead)
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			firstEnsure := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			firstEnsure := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{}, ports.NewRuntimeError(ports.PTYUnavailable, nil)).Once()
 			reconcileAttempt := make(chan struct{})
-			secondEnsure := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			secondEnsure := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Run(func(context.Context, domain.ObjectID, domain.ObjectID, ports.PTYSize) { close(reconcileAttempt) }).
 				Return(ports.PTYStatus{}, ports.NewRuntimeError(ports.PTYUnavailable, nil)).Once().NotBefore(firstEnsure)
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
-				Return(ports.PTYStatus{LeafID: 10, PTYID: 20, Size: defaultPTYSize}, nil).Once().NotBefore(secondEnsure)
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
+				Return(ports.PTYStatus{LeafID: 10, PTYID: 20, Size: defaultPTYSize()}, nil).Once().NotBefore(secondEnsure)
 			blockPTYEvents(pty)
 			firstBaseline := replayBaseline(t, 20, 0, nil)
 			secondBaseline := replayBaseline(t, 20, 0, nil)

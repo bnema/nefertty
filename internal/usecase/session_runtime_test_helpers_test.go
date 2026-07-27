@@ -30,7 +30,8 @@ func cleanupSessionRuntime(t *testing.T, runtime *SessionRuntime) {
 func cleanupSessionSubscription(t *testing.T, subscription ports.SessionSubscription) {
 	t.Helper()
 	t.Cleanup(func() {
-		if err := closeSessionSubscription(t, subscription); err != nil {
+		err := closeSessionSubscription(t, subscription)
+		if err != nil && ports.CodeOf(err) != ports.Closed && ports.RuntimeCodeOf(err) == 0 {
 			t.Errorf("subscription cleanup: %v", err)
 		}
 	})

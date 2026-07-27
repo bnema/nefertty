@@ -80,6 +80,43 @@ func TestSessionSubscription(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{name: "close reports coordinator closure once after releasing its baseline", check: func(t *testing.T) {
+			store, authority := runtimeAuthority(t, emptyPersistedState(t))
+			startupComplete := make(chan struct{})
+			store.EXPECT().Head().Run(func() { close(startupComplete) }).Return(nil, false, nil).Once()
+			store.EXPECT().Close().Return(nil).Once()
+			pty := portsmocks.NewMockPTYRuntime(t)
+			blockPTYEvents(pty)
+			released := make(chan struct{})
+			baseline := replayBaseline(t, 20, 0, released)
+			pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
+			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cleanupSessionRuntime(t, runtime)
+			waitForRuntimeStartup(t, runtime, startupComplete)
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if event := receiveSessionEvent(t, subscription.Events()); event.Kind != ports.SessionEventRuntimeReady {
+				t.Fatalf("initial runtime event=%+v", event)
+			}
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
+				t.Fatal(err)
+			}
+			waitForTestSignal(t, released, "subscription baseline release")
+			waitForClosedSessionEvents(t, subscription.Events())
+			first := closeSessionSubscription(t, subscription)
+			if ports.CodeOf(first) != ports.Closed {
+				t.Fatalf("first Close err=%v, want closed", first)
+			}
+			if second := closeSessionSubscription(t, subscription); second != first {
+				t.Fatalf("second Close err=%v, want stable %v", second, first)
+			}
+		}},
 		{name: "baseline pin overflow rejects only the new subscription", check: func(t *testing.T) {
 			store, authority := runtimeAuthority(t, emptyPersistedState(t))
 			store.EXPECT().Head().Return(nil, false, nil).Once()
@@ -309,7 +346,7 @@ func TestSessionSubscription(t *testing.T) {
 			store.EXPECT().Head().Run(func() { close(startupComplete) }).Return(nil, false, nil).Once()
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{}, ports.NewRuntimeError(ports.PTYUnavailable, nil)).Once()
 			blockPTYEvents(pty)
 			baseline := replayBaseline(t, 20, 0, nil)
@@ -354,7 +391,7 @@ func TestSessionSubscription(t *testing.T) {
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
 			for _, shell := range shells {
-				pty.EXPECT().Ensure(mock.Anything, shell.LeafID, shell.PTYID, defaultPTYSize).
+				pty.EXPECT().Ensure(mock.Anything, shell.LeafID, shell.PTYID, defaultPTYSize()).
 					Return(ports.PTYStatus{LeafID: shell.LeafID, PTYID: shell.PTYID}, nil).Once()
 			}
 			blockPTYEvents(pty)
@@ -554,7 +591,7 @@ func TestPTYExitHandling(t *testing.T) {
 			store.EXPECT().Head().Run(func() { close(drained) }).Return(nil, false, nil).Once().NotBefore(ack)
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{LeafID: 10, PTYID: 20}, nil).Once()
 			events := streamPTYEvents(pty)
 			baseline := replayBaseline(t, 20, 0, nil)
@@ -595,7 +632,7 @@ func TestPTYExitHandling(t *testing.T) {
 			store.EXPECT().Commit(mock.Anything).Return(ports.NewError(ports.StorageIO, nil)).Once().NotBefore(startupHead)
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{LeafID: 10, PTYID: 20}, nil).Once()
 			events := streamPTYEvents(pty)
 			baseline := replayBaseline(t, 20, 0, nil)
@@ -760,7 +797,7 @@ func TestSessionRuntimeConcurrentCommandAndExit(t *testing.T) {
 			ack := store.EXPECT().AckHead(terminate.ID).Run(func(domain.IntentID) { acknowledged.Store(true) }).Return(nil).Once()
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{LeafID: 10, PTYID: 20}, nil).Once()
 			events := streamPTYEvents(pty)
 			baseline := replayBaseline(t, 20, 0, nil)

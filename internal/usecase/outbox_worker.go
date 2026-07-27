@@ -112,7 +112,7 @@ func (r *SessionRuntime) executeIntent(ctx context.Context, action intentAction,
 			}
 			return nil
 		}
-		size := defaultPTYSize
+		size := defaultPTYSize()
 		if pending, exists := r.pendingSizes[spawn.PTYID]; exists {
 			size = pending
 		}

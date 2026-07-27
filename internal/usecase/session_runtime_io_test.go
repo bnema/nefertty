@@ -62,7 +62,7 @@ func TestSessionRuntimeIO(t *testing.T) {
 			store.EXPECT().Head().Return(nil, false, nil).Once()
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			initialEnsure := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			initialEnsure := pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{}, ports.NewRuntimeError(ports.PTYUnavailable, nil)).Once()
 			wantSize := ports.PTYSize{Rows: 40, Cols: 120}
 			retried := make(chan struct{})
@@ -96,7 +96,7 @@ func TestSessionRuntimeIO(t *testing.T) {
 			store.EXPECT().Head().Return(nil, false, nil).Once()
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
-			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
+			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize()).
 				Return(ports.PTYStatus{LeafID: 10, PTYID: 20}, nil).Once()
 			resizeErr := ports.NewRuntimeError(ports.PTYUnavailable, nil)
 			pty.EXPECT().Resize(mock.Anything, domain.ObjectID(20), ports.PTYSize{Rows: 40, Cols: 120}).Return(resizeErr).Once()

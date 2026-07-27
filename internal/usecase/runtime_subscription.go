@@ -21,6 +21,7 @@ type sessionSubscription struct {
 	events      chan ports.SessionEvent
 	requestOnce sync.Once
 	releaseOnce sync.Once
+	closeErr    error
 }
 
 func (s *sessionSubscription) State() ports.PersistedState {
@@ -37,9 +38,9 @@ func (s *sessionSubscription) Events() <-chan ports.SessionEvent { return s.even
 
 func (s *sessionSubscription) Close() error {
 	s.requestOnce.Do(func() {
-		_, _ = s.runtime.call(context.Background(), runtimeRequest{kind: runtimeUnsubscribe, subscriber: s.id})
+		_, s.closeErr = s.runtime.call(context.Background(), runtimeRequest{kind: runtimeUnsubscribe, subscriber: s.id})
 	})
-	return nil
+	return s.closeErr
 }
 
 func (s *sessionSubscription) closeInternal() {

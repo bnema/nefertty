@@ -9,7 +9,18 @@ import (
 	"github.com/bnema/nefertty/internal/ports"
 )
 
-var defaultPTYSize = ports.PTYSize{Rows: 24, Cols: 80}
+const (
+	defaultPTYRows uint32 = 24
+	defaultPTYCols uint32 = 80
+)
+
+func defaultPTYSize() ports.PTYSize {
+	size, err := ports.NewPTYSize(defaultPTYRows, defaultPTYCols)
+	if err != nil {
+		panic(fmt.Sprintf("construct default PTY size: %v", err))
+	}
+	return size
+}
 
 type desiredPTY struct {
 	LeafID domain.ObjectID
@@ -58,7 +69,7 @@ func (r *SessionRuntime) reconcilePass(ctx context.Context, desired []desiredPTY
 			}
 			continue
 		}
-		size := defaultPTYSize
+		size := defaultPTYSize()
 		if pending, exists := r.pendingSizes[item.PTYID]; exists {
 			size = pending
 		}
