@@ -62,7 +62,7 @@ func timerChannel(timer ports.Timer) <-chan time.Time {
 	return timer.C()
 }
 
-func (r *SessionRuntime) shutdown(primary error, ctx context.Context) {
+func (r *SessionRuntime) shutdown(primary error) {
 	if primary != nil {
 		r.errMu.Lock()
 		if r.fatalErr == nil {
@@ -82,17 +82,25 @@ func (r *SessionRuntime) shutdown(primary error, ctx context.Context) {
 	for id := range r.subscriptions {
 		r.closeSubscription(id)
 	}
-	cleanup := r.pty.Close(ctx)
 	<-r.pumpDone
-	cleanup = appendCleanup(cleanup, r.authority.Close())
-	terminal := cleanup
-	if primary != nil {
-		terminal = composeCleanupError(primary, cleanup)
-	}
-	r.errMu.Lock()
-	r.terminalErr = terminal
-	r.errMu.Unlock()
 	close(r.done)
+}
+
+func (r *SessionRuntime) beginCleanup() {
+	r.cleanupOnce.Do(func() {
+		go func() {
+			cleanup := r.pty.Close(context.Background())
+			cleanup = appendCleanup(cleanup, r.authority.Close())
+			terminal := cleanup
+			if primary := r.Err(); primary != nil {
+				terminal = composeCleanupError(primary, cleanup)
+			}
+			r.errMu.Lock()
+			r.terminalErr = terminal
+			r.errMu.Unlock()
+			close(r.cleanupDone)
+		}()
+	})
 }
 
 func (r *SessionRuntime) stopRetry(schedule *retrySchedule) {

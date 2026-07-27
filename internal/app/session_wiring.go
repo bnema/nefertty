@@ -128,9 +128,8 @@ func runSession(ctx context.Context, args []string, deps sessionDependencies) er
 	case <-ctx.Done():
 		primary = nil
 	}
-	cancel()
-
 	primary = preservePrimary(primary, server.stop(context.Background()))
+	cancel()
 	primary = preservePrimary(primary, runtime.close(context.Background()))
 	primary = preservePrimary(primary, server.close())
 	return primary
@@ -138,12 +137,14 @@ func runSession(ctx context.Context, args []string, deps sessionDependencies) er
 
 type compositorClient struct {
 	serve func(context.Context) error
+	ready <-chan struct{}
 	close func() error
 }
 
 type compositorDependencies struct {
-	clock ports.Clock
-	dial  func(context.Context, ports.Clock) (compositorClient, error)
+	clock   ports.Clock
+	dial    func(context.Context, ports.Clock) (compositorClient, error)
+	onReady func()
 }
 
 func productionCompositorDependencies() compositorDependencies {
@@ -154,7 +155,7 @@ func productionCompositorDependencies() compositorDependencies {
 			if err != nil {
 				return compositorClient{}, err
 			}
-			return compositorClient{serve: client.Serve, close: client.Close}, nil
+			return compositorClient{serve: client.Serve, ready: client.SyncComplete(), close: client.Close}, nil
 		},
 	}
 }
@@ -170,11 +171,32 @@ func runCompositor(ctx context.Context, args []string, deps compositorDependenci
 	if err != nil {
 		return err
 	}
-	primary := client.serve(ctx)
-	if ctx.Err() != nil && errors.Is(primary, ctx.Err()) {
-		primary = nil
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- client.serve(ctx) }()
+	if client.ready != nil {
+		select {
+		case <-client.ready:
+			if deps.onReady != nil {
+				deps.onReady()
+			}
+		case primary := <-serveErr:
+			return preservePrimary(normalizeContextError(ctx, primary), client.close())
+		case <-ctx.Done():
+			closeErr := client.close()
+			return preservePrimary(normalizeContextError(ctx, <-serveErr), closeErr)
+		}
+	} else if deps.onReady != nil {
+		deps.onReady()
 	}
+	primary := normalizeContextError(ctx, <-serveErr)
 	return preservePrimary(primary, client.close())
+}
+
+func normalizeContextError(ctx context.Context, err error) error {
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return nil
+	}
+	return err
 }
 
 type lifecycleError struct {

@@ -77,20 +77,23 @@ func (r *SessionRuntime) Close(ctx context.Context) error {
 	}
 	select {
 	case <-r.done:
-		return r.getTerminalErr()
 	default:
-	}
-	_, err := r.call(ctx, runtimeRequest{kind: runtimeClose})
-	if err != nil {
+		if _, err := r.call(ctx, runtimeRequest{kind: runtimeClose}); err != nil {
+			select {
+			case <-r.done:
+			default:
+				return err
+			}
+		}
 		select {
 		case <-r.done:
-			return r.getTerminalErr()
-		default:
-			return err
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
+	r.beginCleanup()
 	select {
-	case <-r.done:
+	case <-r.cleanupDone:
 		return r.getTerminalErr()
 	case <-ctx.Done():
 		return ctx.Err()
@@ -222,13 +225,13 @@ func (r *SessionRuntime) handleSubscribeRequest(request runtimeRequest) bool {
 	if response.err == nil || !isFatalRuntimeError(response.err) {
 		return false
 	}
-	r.shutdown(fatalRuntimeError(response.err), context.Background())
+	r.shutdown(fatalRuntimeError(response.err))
 	return true
 }
 
 func (r *SessionRuntime) handleCloseRequest(request runtimeRequest) bool {
 	request.response <- runtimeResponse{}
-	r.shutdown(nil, context.Background())
+	r.shutdown(nil)
 	return true
 }
 
@@ -237,7 +240,7 @@ func (r *SessionRuntime) completeRequest(request runtimeRequest, response runtim
 	if response.err == nil || !isFatalRuntimeError(response.err) {
 		return false
 	}
-	r.shutdown(fatalRuntimeError(response.err), context.Background())
+	r.shutdown(fatalRuntimeError(response.err))
 	return true
 }
 

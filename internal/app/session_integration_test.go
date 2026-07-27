@@ -3,6 +3,7 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -29,8 +30,9 @@ import (
 )
 
 const (
-	sessionProcessHelperEnv = "NEFERTTY_SESSION_PROCESS_HELPER"
-	sessionProcessShellEnv  = "NEFERTTY_SESSION_PROCESS_SHELL"
+	sessionProcessHelperEnv    = "NEFERTTY_SESSION_PROCESS_HELPER"
+	sessionProcessShellEnv     = "NEFERTTY_SESSION_PROCESS_SHELL"
+	compositorProcessHelperEnv = "NEFERTTY_COMPOSITOR_PROCESS_HELPER"
 )
 
 func TestCompositorRestartPreservesPTY(t *testing.T) {
@@ -38,7 +40,7 @@ func TestCompositorRestartPreservesPTY(t *testing.T) {
 		name string
 		run  func(*testing.T)
 	}{
-		{name: "reconnect preserves leaf pty process and replay", run: testCompositorRestartPreservesPTY},
+		{name: "signal restart preserves leaf pty process and synchronized replay", run: testCompositorRestartPreservesPTY},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { tt.run(t) })
@@ -46,30 +48,35 @@ func TestCompositorRestartPreservesPTY(t *testing.T) {
 }
 
 func testCompositorRestartPreservesPTY(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2800*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	runtimeDir := newIntegrationRuntimeDir(t)
 	leafID, ptyID := seedShellSession(t)
 	helper := writeIntegrationShell(t, runtimeDir)
 	session := startInProcessSession(t, ctx, helper, runtimeDir)
 
-	first := dialIntegrationClient(t, ctx, runtimeDir)
-	firstBaseline := first.readBaseline(t)
-	firstStatus := requireSinglePTY(t, firstBaseline, leafID, ptyID)
-	token := "reconnect-replay-token"
-	first.writePTYAndAwaitOutput(t, ptyID, "hold "+token+"\n", "HELPER:"+token)
-	first.disconnect(t)
+	seed := dialIntegrationClient(t, ctx, runtimeDir)
+	seedBaseline := seed.readBaseline(t)
+	seedStatus := requireSinglePTY(t, seedBaseline, leafID, ptyID)
+	token := "compositor-restart-replay-token"
+	seed.writePTYAndAwaitOutput(t, ptyID, "hold "+token+"\n", "HELPER:"+token)
+	seed.disconnect(t)
 
-	second := dialIntegrationClient(t, ctx, runtimeDir)
-	secondBaseline := second.readBaseline(t)
-	secondStatus := requireSinglePTY(t, secondBaseline, leafID, ptyID)
-	if secondStatus.pid != firstStatus.pid {
-		t.Fatalf("PID after compositor reconnect = %d, want %d", secondStatus.pid, firstStatus.pid)
-	}
-	if !bytes.Contains(secondBaseline.replays[ptyID], []byte(token)) {
-		t.Fatalf("replay after reconnect = %q, want token %q", secondBaseline.replays[ptyID], token)
-	}
-	second.disconnect(t)
+	first := startCompositorProcess(t, ctx, runtimeDir)
+	first.signalAndWait(t, syscall.SIGTERM)
+	intermediate := dialIntegrationClient(t, ctx, runtimeDir)
+	intermediateBaseline := intermediate.readBaseline(t)
+	intermediateStatus := requireSinglePTY(t, intermediateBaseline, leafID, ptyID)
+	requirePreservedCompositorPTY(t, intermediateBaseline, intermediateStatus, seedStatus, token)
+	intermediate.disconnect(t)
+
+	replacement := startCompositorProcess(t, ctx, runtimeDir)
+	replacement.signalAndWait(t, syscall.SIGTERM)
+	audit := dialIntegrationClient(t, ctx, runtimeDir)
+	auditBaseline := audit.readBaseline(t)
+	auditStatus := requireSinglePTY(t, auditBaseline, leafID, ptyID)
+	requirePreservedCompositorPTY(t, auditBaseline, auditStatus, seedStatus, token)
+	audit.disconnect(t)
 	session.stop(t)
 }
 
@@ -84,7 +91,7 @@ func TestSessionRestartRespawnsPTY(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 2800*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			runtimeDir := newIntegrationRuntimeDir(t)
 			leafID, ptyID := seedShellSession(t)
@@ -140,7 +147,7 @@ func TestShellExitClosesLeaf(t *testing.T) {
 }
 
 func testShellExitClosesLeaf(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2800*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	runtimeDir := newIntegrationRuntimeDir(t)
 	leafID, ptyID := seedShellSession(t)
@@ -220,6 +227,29 @@ func testSessionProcessHelper(t *testing.T) {
 	}
 }
 
+func TestCompositorProcessHelper(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "run synchronized production compositor", run: testCompositorProcessHelper},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { tt.run(t) })
+	}
+}
+
+func testCompositorProcessHelper(t *testing.T) {
+	if os.Getenv(compositorProcessHelperEnv) != "1" {
+		t.Skip("helper subprocess only")
+	}
+	if err := RunCompositor(nil, WithCompositorReady(func() {
+		_, _ = fmt.Fprintln(os.Stdout, "READY")
+	})); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type integrationSession struct {
 	cancel  context.CancelFunc
 	done    <-chan error
@@ -275,8 +305,81 @@ func (s *integrationSession) stop(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stop session: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("stop session timed out")
+	}
+}
+
+type compositorProcess struct {
+	command *exec.Cmd
+	wait    <-chan error
+	stderr  *lockedBuffer
+	waited  bool
+}
+
+func startCompositorProcess(t *testing.T, ctx context.Context, runtimeDir string) *compositorProcess {
+	t.Helper()
+	command := exec.Command(os.Args[0], "-test.run=^TestCompositorProcessHelper$", "-test.v=false")
+	command.Env = append(os.Environ(), compositorProcessHelperEnv+"=1", "XDG_RUNTIME_DIR="+runtimeDir)
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := &lockedBuffer{limit: 32 << 10}
+	command.Stderr = stderr
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wait := make(chan error, 1)
+	go func() { wait <- command.Wait() }()
+	process := &compositorProcess{command: command, wait: wait, stderr: stderr}
+	t.Cleanup(func() {
+		if process.waited {
+			return
+		}
+		_ = process.command.Process.Kill()
+		select {
+		case <-process.wait:
+			process.waited = true
+		case <-time.After(5 * time.Second):
+			t.Errorf("reap compositor helper timed out; stderr=%q", stderr.String())
+		}
+	})
+	ready := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(stdout).ReadString('\n')
+		ready <- strings.TrimSpace(line)
+	}()
+	select {
+	case got := <-ready:
+		if got != "READY" {
+			t.Fatalf("compositor helper readiness = %q; stderr=%q", got, stderr.String())
+		}
+	case err := <-wait:
+		process.waited = true
+		t.Fatalf("compositor helper exited before synchronization: %v; stderr=%q", err, stderr.String())
+	case <-ctx.Done():
+		t.Fatalf("compositor helper synchronization: %v; stderr=%q", ctx.Err(), stderr.String())
+	}
+	return process
+}
+
+func (p *compositorProcess) signalAndWait(t *testing.T, signal os.Signal) {
+	t.Helper()
+	if p.waited {
+		t.Fatal("compositor helper already waited")
+	}
+	if err := p.command.Process.Signal(signal); err != nil {
+		t.Fatalf("signal compositor helper: %v", err)
+	}
+	select {
+	case err := <-p.wait:
+		p.waited = true
+		if err != nil {
+			t.Fatalf("compositor helper exit: %v; stderr=%q", err, p.stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("compositor helper wait timed out; stderr=%q", p.stderr.String())
 	}
 }
 
@@ -311,7 +414,7 @@ func startSessionProcess(t *testing.T, ctx context.Context, runtimeDir, shell st
 		select {
 		case <-process.wait:
 			process.waited = true
-		case <-time.After(2 * time.Second):
+		case <-time.After(5 * time.Second):
 			t.Errorf("reap session helper timed out; stderr=%q", stderr.String())
 		}
 	})
@@ -367,7 +470,7 @@ func (p *sessionProcess) signalAndWait(t *testing.T, signal os.Signal, wantKille
 		if !wantKilled && err != nil {
 			t.Fatalf("graceful session helper exit: %v; stderr=%q", err, p.stderr.String())
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatalf("session helper wait timed out; stderr=%q", p.stderr.String())
 	}
 }
@@ -699,6 +802,19 @@ func unmarshalIntegrationSnapshot(t *testing.T, data []byte) *sessionproto.Snaps
 		t.Fatalf("unmarshal protocol snapshot: %v", err)
 	}
 	return snapshot
+}
+
+func requirePreservedCompositorPTY(t *testing.T, baseline integrationBaseline, got, want integrationPTYStatus, token string) {
+	t.Helper()
+	if got.leafID != want.leafID || got.ptyID != want.ptyID || got.pid != want.pid {
+		t.Fatalf("PTY after compositor restart = %#v, want identity and PID %#v", got, want)
+	}
+	if !bytes.Contains(baseline.replays[got.ptyID], []byte(token)) {
+		t.Fatalf("replay after compositor restart = %q, want token %q", baseline.replays[got.ptyID], token)
+	}
+	if err := unix.Kill(got.pid, 0); err != nil {
+		t.Fatalf("preserved shell PID %d is not alive: %v", got.pid, err)
+	}
 }
 
 func requireSinglePTY(t *testing.T, baseline integrationBaseline, leafID, ptyID domain.ObjectID) integrationPTYStatus {

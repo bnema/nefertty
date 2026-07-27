@@ -22,13 +22,14 @@ type SessionRuntime struct {
 	pty       ports.PTYRuntime
 	clock     ports.Clock
 
-	requests   chan runtimeRequest
-	inputs     chan runtimeInput
-	outboxWake chan struct{}
-	done       chan struct{}
-	pumpDone   chan struct{}
-	ctx        context.Context
-	cancel     context.CancelFunc
+	requests    chan runtimeRequest
+	inputs      chan runtimeInput
+	outboxWake  chan struct{}
+	done        chan struct{}
+	pumpDone    chan struct{}
+	cleanupDone chan struct{}
+	ctx         context.Context
+	cancel      context.CancelFunc
 
 	state              ports.RuntimeState
 	healthErrCode      ports.RuntimeErrorCode
@@ -49,6 +50,7 @@ type SessionRuntime struct {
 	errMu       sync.Mutex
 	fatalErr    error
 	terminalErr error
+	cleanupOnce sync.Once
 }
 
 type retrySchedule struct {
@@ -89,6 +91,7 @@ func NewSessionRuntime(ctx context.Context, authority *SessionAuthority, pty por
 		outboxWake:    make(chan struct{}, 1),
 		done:          make(chan struct{}),
 		pumpDone:      make(chan struct{}),
+		cleanupDone:   make(chan struct{}),
 		ctx:           runtimeCtx,
 		cancel:        cancel,
 		state:         ports.RuntimeReady,
@@ -149,7 +152,7 @@ func (r *SessionRuntime) run() {
 				return
 			}
 		case <-r.ctx.Done():
-			r.shutdown(nil, context.Background())
+			r.shutdown(nil)
 			return
 		}
 	}
@@ -190,7 +193,7 @@ func (r *SessionRuntime) processOutboxAttempt() bool {
 	if err == nil || !isFatalRuntimeError(err) {
 		return false
 	}
-	r.shutdown(fatalRuntimeError(err), context.Background())
+	r.shutdown(fatalRuntimeError(err))
 	return true
 }
 
@@ -198,6 +201,6 @@ func (r *SessionRuntime) shutdownOnError(err error) bool {
 	if err == nil {
 		return false
 	}
-	r.shutdown(fatalRuntimeError(err), context.Background())
+	r.shutdown(fatalRuntimeError(err))
 	return true
 }

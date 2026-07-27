@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/bnema/nefertty/internal/domain"
 	"github.com/bnema/nefertty/internal/ports"
@@ -177,22 +179,31 @@ func TestRunSessionShutdown(t *testing.T) {
 					},
 				}, nil
 			}
+			serveStarted := make(chan struct{})
 			serveDone := make(chan struct{})
+			stopRequested := make(chan struct{})
 			deps.newServer = func(ports.SessionService, ports.Clock) (sessionServer, error) {
 				events = append(events, "server.new")
 				return sessionServer{
 					serve: func(ctx context.Context) error {
 						events = append(events, "server.serve")
+						close(serveStarted)
 						defer close(serveDone)
 						if tt.serveErr != nil {
 							return tt.serveErr
 						}
-						<-ctx.Done()
-						return ctx.Err()
+						select {
+						case <-stopRequested:
+							return nil
+						case <-ctx.Done():
+							return ctx.Err()
+						}
 					},
 					stop: func(context.Context) error {
-						<-serveDone
+						<-serveStarted
 						events = append(events, "server.stop")
+						close(stopRequested)
+						<-serveDone
 						if len(tt.cleanupErrs) > 0 {
 							return tt.cleanupErrs[0]
 						}
@@ -229,6 +240,135 @@ func TestRunSessionShutdown(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRunSessionRealRuntimeFatalOrdering(t *testing.T) {
+	tests := []struct {
+		name  string
+		check func(*testing.T)
+	}{
+		{name: "server stops before runtime-owned resources close", check: func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			events := &testEventLog{}
+			initial := ports.PersistedState{Snapshot: mustEmptySnapshot(t), AllocatorNext: 1}
+			store := portsmocks.NewMockSessionStore(t)
+			store.EXPECT().Load().Return(initial, nil).Once()
+			startupHead := make(chan struct{})
+			store.EXPECT().Head().Run(func() { close(startupHead) }).Return(nil, false, nil).Once()
+			storeCloseErr := errors.New("store close")
+			storeClosed := make(chan struct{})
+			store.EXPECT().Close().Run(func() {
+				events.add("authority.close")
+				close(storeClosed)
+			}).Return(storeCloseErr).Once()
+
+			serveReady := make(chan struct{})
+			primary := ports.NewRuntimeError(ports.RuntimeOverflow, errors.New("fatal PTY event"))
+			pty := portsmocks.NewMockPTYRuntime(t)
+			pty.EXPECT().NextEvent(mock.Anything).RunAndReturn(func(context.Context) (ports.PTYEvent, error) {
+				for _, ready := range []<-chan struct{}{serveReady, startupHead} {
+					select {
+					case <-ready:
+					case <-ctx.Done():
+						return ports.PTYEvent{}, ctx.Err()
+					}
+				}
+				return ports.PTYEvent{}, primary
+			}).Once()
+			ptyCloseErr := errors.New("pty close")
+			ptyClosed := make(chan struct{})
+			pty.EXPECT().Close(mock.Anything).Run(func(context.Context) {
+				events.add("pty.close")
+				close(ptyClosed)
+			}).Return(ptyCloseErr).Once()
+
+			clock := portsmocks.NewMockClock(t)
+			deps := sessionDependencies{
+				clock: clock,
+				openStore: func() (ports.SessionStore, error) {
+					events.add("store.open")
+					return store, nil
+				},
+				newAuthority: func(store ports.SessionStore) (*usecase.SessionAuthority, error) {
+					events.add("authority.new")
+					return usecase.NewSessionAuthority(store)
+				},
+				newPTYRuntime: func() (ports.PTYRuntime, error) {
+					events.add("pty.new")
+					return pty, nil
+				},
+				newRuntime: func(ctx context.Context, authority *usecase.SessionAuthority, pty ports.PTYRuntime, clock ports.Clock) (sessionRuntime, error) {
+					events.add("runtime.new")
+					runtime, err := usecase.NewSessionRuntime(ctx, authority, pty, clock)
+					if err != nil {
+						return sessionRuntime{}, err
+					}
+					return sessionRuntime{service: runtime, done: runtime.Done(), err: runtime.Err, close: runtime.Close}, nil
+				},
+			}
+			serveDone := make(chan struct{})
+			stopRequested := make(chan struct{})
+			var serveContext context.Context
+			stopErr := errors.New("server stop")
+			serverCloseErr := errors.New("server close")
+			deps.newServer = func(ports.SessionService, ports.Clock) (sessionServer, error) {
+				events.add("server.new")
+				return sessionServer{
+					serve: func(serveCtx context.Context) error {
+						serveContext = serveCtx
+						events.add("server.serve")
+						close(serveReady)
+						select {
+						case <-stopRequested:
+						case <-serveCtx.Done():
+						}
+						events.add("server.serve.done")
+						close(serveDone)
+						return nil
+					},
+					stop: func(context.Context) error {
+						events.add("server.stop")
+						if serveContext.Err() != nil {
+							t.Error("server context canceled before server Stop")
+						}
+						select {
+						case <-ptyClosed:
+							t.Error("PTY closed before server Stop")
+						case <-storeClosed:
+							t.Error("store closed before server Stop")
+						default:
+						}
+						close(stopRequested)
+						<-serveDone
+						return stopErr
+					},
+					close: func() error {
+						events.add("server.close")
+						return serverCloseErr
+					},
+				}, nil
+			}
+
+			err := runSession(ctx, nil, deps)
+
+			wantEvents := []string{"store.open", "authority.new", "pty.new", "runtime.new", "server.new", "server.serve", "server.stop", "server.serve.done", "pty.close", "authority.close", "server.close"}
+			if got := events.snapshot(); !reflect.DeepEqual(got, wantEvents) {
+				t.Fatalf("events = %#v, want %#v", got, wantEvents)
+			}
+			for _, want := range []error{primary, stopErr, ptyCloseErr, storeCloseErr, serverCloseErr} {
+				if !errors.Is(err, want) {
+					t.Errorf("runSession() error %v does not retain %v", err, want)
+				}
+			}
+			if err == nil || err.Error() != primary.Error() {
+				t.Fatalf("runSession() primary = %v, want %v", err, primary)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { tt.check(t) })
 	}
 }
 
@@ -355,6 +495,32 @@ func TestRunCompositor(t *testing.T) {
 			}
 		})
 	}
+}
+
+type testEventLog struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (log *testEventLog) add(event string) {
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	log.events = append(log.events, event)
+}
+
+func (log *testEventLog) snapshot() []string {
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	return append([]string(nil), log.events...)
+}
+
+func mustEmptySnapshot(t *testing.T) *domain.Snapshot {
+	t.Helper()
+	snapshot, err := domain.NewSnapshot(0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
 }
 
 func inertSessionDependencies(t *testing.T, events *[]string) sessionDependencies {

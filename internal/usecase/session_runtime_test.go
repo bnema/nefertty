@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/mock"
 
@@ -63,14 +62,15 @@ func TestSessionRuntimeLifecycle(t *testing.T) {
 				t.Fatalf("Err=%v, want nil", runtime.Err())
 			}
 		}},
-		{name: "fatal overflow preserves primary through cleanup failures", check: func(t *testing.T) {
+		{name: "fatal overflow stops work before explicit owned cleanup", check: func(t *testing.T) {
 			initial := emptyPersistedState(t)
 			store := portsmocks.NewMockSessionStore(t)
 			store.EXPECT().Load().Return(initial, nil).Once()
 			startupHead := make(chan struct{})
 			store.EXPECT().Head().Run(func() { close(startupHead) }).Return(nil, false, nil).Once()
 			storeCloseErr := errors.New("store close")
-			store.EXPECT().Close().Return(storeCloseErr).Once()
+			storeClosed := make(chan struct{})
+			store.EXPECT().Close().Run(func() { close(storeClosed) }).Return(storeCloseErr).Once()
 			authority, err := NewSessionAuthority(store)
 			if err != nil {
 				t.Fatal(err)
@@ -84,27 +84,33 @@ func TestSessionRuntimeLifecycle(t *testing.T) {
 				return ports.PTYEvent{}, primary
 			}).Once()
 			ptyCloseErr := errors.New("pty close")
-			pty.EXPECT().Close(mock.Anything).Return(ptyCloseErr).Once()
+			ptyClosed := make(chan struct{})
+			pty.EXPECT().Close(mock.Anything).Run(func(context.Context) { close(ptyClosed) }).Return(ptyCloseErr).Once()
 			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			select {
-			case <-runtime.Done():
-			case <-time.After(5 * time.Second):
-				t.Fatal("runtime did not terminate on overflow")
-			}
+			waitForTestSignal(t, runtime.Done(), "fatal overflow runtime stop")
 			if runtime.Err() != primary || runtime.Err() != runtime.Err() {
 				t.Fatalf("Err is not stable primary: %v", runtime.Err())
+			}
+			select {
+			case <-ptyClosed:
+				t.Fatal("PTY closed autonomously before explicit runtime Close")
+			case <-storeClosed:
+				t.Fatal("store closed autonomously before explicit runtime Close")
+			default:
+			}
+			if _, err := runtime.Current(runtimeTestContext(t)); ports.RuntimeCodeOf(err) != ports.RuntimeOverflow {
+				t.Fatalf("Current err=%v", err)
 			}
 			closeErr := runtime.Close(runtimeTestContext(t))
 			if ports.RuntimeCodeOf(closeErr) != ports.RuntimeOverflow || !errors.Is(closeErr, ptyCloseErr) || !errors.Is(closeErr, storeCloseErr) {
 				t.Fatalf("Close error did not compose primary and cleanup: %v", closeErr)
 			}
-			if _, err := runtime.Current(runtimeTestContext(t)); ports.RuntimeCodeOf(err) != ports.RuntimeOverflow {
-				t.Fatalf("Current err=%v", err)
-			}
+			waitForTestSignal(t, ptyClosed, "explicit PTY cleanup")
+			waitForTestSignal(t, storeClosed, "explicit store cleanup")
 		}},
 		{name: "caller cancellation bounds waiting but not owned cleanup", check: func(t *testing.T) {
 			store, authority := runtimeAuthority(t, emptyPersistedState(t))
@@ -136,15 +142,16 @@ func TestSessionRuntimeLifecycle(t *testing.T) {
 			}
 			select {
 			case <-runtime.Done():
-				t.Fatal("Done closed before owned cleanup completed")
+			default:
+				t.Fatal("Done remained open after runtime stopped")
+			}
+			select {
+			case <-runtime.cleanupDone:
+				t.Fatal("owned cleanup completed before PTY close was released")
 			default:
 			}
 			close(releaseClose)
-			select {
-			case <-runtime.Done():
-			case <-time.After(5 * time.Second):
-				t.Fatal("owned cleanup did not complete")
-			}
+			waitForTestSignal(t, runtime.cleanupDone, "owned cleanup completion")
 		}},
 	}
 	for _, tt := range tests {
