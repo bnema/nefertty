@@ -42,7 +42,7 @@ func TestReconcilePTYs(t *testing.T) {
 				}).Return(ports.PTYStatus{LeafID: 10, PTYID: 90, Size: defaultPTYSize}, nil).Once().NotBefore(first)
 			blockPTYEvents(pty)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -54,7 +54,7 @@ func TestReconcilePTYs(t *testing.T) {
 			if len(got) != 2 || got[0] != 30 || got[1] != 90 {
 				t.Fatalf("ensure order=%v", got)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -89,12 +89,12 @@ func TestReconcilePTYs(t *testing.T) {
 			clock := portsmocks.NewMockClock(t)
 			initialTimer := clock.EXPECT().NewTimer(ports.RetryInitial).Return(firstTimer).Once()
 			clock.EXPECT().NewTimer(2 * ports.RetryInitial).Return(secondTimer).Once().NotBefore(initialTimer)
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, clock)
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, clock)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			firstSubscription, err := runtime.Subscribe(context.Background())
+			firstSubscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,7 +109,7 @@ func TestReconcilePTYs(t *testing.T) {
 			if retryEvent.Kind != ports.SessionEventRuntimeDegraded || retryEvent.ErrCode != ports.PTYUnavailable || retryEvent.RetryAfter != 2*ports.RetryInitial {
 				t.Fatalf("retry event=%+v", retryEvent)
 			}
-			secondSubscription, err := runtime.Subscribe(context.Background())
+			secondSubscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,7 +124,7 @@ func TestReconcilePTYs(t *testing.T) {
 			if readyEvent.Kind != ports.SessionEventRuntimeReady || readyEvent.ErrCode != 0 || readyEvent.RetryAfter != 0 {
 				t.Fatalf("ready event=%+v", readyEvent)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -136,7 +136,7 @@ func TestReconcilePTYs(t *testing.T) {
 			pty.EXPECT().Ensure(mock.Anything, domain.ObjectID(10), domain.ObjectID(20), defaultPTYSize).
 				Return(ports.PTYStatus{LeafID: 11, PTYID: 20}, nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if runtime != nil || ports.RuntimeCodeOf(err) != ports.RuntimeInvariant {
 				t.Fatalf("runtime=%v err=%v code=%v", runtime, err, ports.RuntimeCodeOf(err))
 			}
@@ -168,13 +168,13 @@ func TestReconcilePTYs(t *testing.T) {
 			timer.EXPECT().Stop().Return(true).Once()
 			clock := portsmocks.NewMockClock(t)
 			clock.EXPECT().NewTimer(ports.RetryInitial).Return(timer).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, clock)
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, clock)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
 			waitForRuntimeStartup(t, runtime, startupComplete)
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -186,7 +186,7 @@ func TestReconcilePTYs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			state, err := runtime.Apply(context.Background(), domain.VersionedCommand{ExpectedRevision: 4, Command: command})
+			state, err := runtime.Apply(runtimeTestContext(t), domain.VersionedCommand{ExpectedRevision: 4, Command: command})
 			if err != nil || state.Snapshot.Revision() != 5 || len(state.Snapshot.LeavesDepthFirst()) != 0 {
 				t.Fatalf("state=%+v err=%v", state, err)
 			}
@@ -196,11 +196,11 @@ func TestReconcilePTYs(t *testing.T) {
 				readyEvent.Kind != ports.SessionEventRuntimeReady || snapshotEvent.Sequence >= readyEvent.Sequence {
 				t.Fatalf("events=%+v %+v", snapshotEvent, readyEvent)
 			}
-			health, err := runtime.State(context.Background())
+			health, err := runtime.State(runtimeTestContext(t))
 			if err != nil || health != ports.RuntimeReady {
 				t.Fatalf("health=%v err=%v", health, err)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},

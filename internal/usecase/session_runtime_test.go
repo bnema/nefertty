@@ -38,20 +38,20 @@ func TestSessionRuntimeLifecycle(t *testing.T) {
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
 			clock := portsmocks.NewMockClock(t)
 
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, clock)
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, clock)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			got, err := runtime.Current(context.Background())
+			got, err := runtime.Current(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			requirePersistedStateEqual(t, got, initial)
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -67,7 +67,8 @@ func TestSessionRuntimeLifecycle(t *testing.T) {
 			initial := emptyPersistedState(t)
 			store := portsmocks.NewMockSessionStore(t)
 			store.EXPECT().Load().Return(initial, nil).Once()
-			store.EXPECT().Head().Return(nil, false, nil).Once()
+			startupHead := make(chan struct{})
+			store.EXPECT().Head().Run(func() { close(startupHead) }).Return(nil, false, nil).Once()
 			storeCloseErr := errors.New("store close")
 			store.EXPECT().Close().Return(storeCloseErr).Once()
 			authority, err := NewSessionAuthority(store)
@@ -76,10 +77,15 @@ func TestSessionRuntimeLifecycle(t *testing.T) {
 			}
 			pty := portsmocks.NewMockPTYRuntime(t)
 			primary := ports.NewRuntimeError(ports.RuntimeOverflow, errors.New("overflow"))
-			pty.EXPECT().NextEvent(mock.Anything).Return(ports.PTYEvent{}, primary).Once()
+			pty.EXPECT().NextEvent(mock.Anything).RunAndReturn(func(context.Context) (ports.PTYEvent, error) {
+				if err := waitForSignal(startupHead); err != nil {
+					return ports.PTYEvent{}, err
+				}
+				return ports.PTYEvent{}, primary
+			}).Once()
 			ptyCloseErr := errors.New("pty close")
 			pty.EXPECT().Close(mock.Anything).Return(ptyCloseErr).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -92,11 +98,11 @@ func TestSessionRuntimeLifecycle(t *testing.T) {
 			if runtime.Err() != primary || runtime.Err() != runtime.Err() {
 				t.Fatalf("Err is not stable primary: %v", runtime.Err())
 			}
-			closeErr := runtime.Close(context.Background())
+			closeErr := runtime.Close(runtimeTestContext(t))
 			if ports.RuntimeCodeOf(closeErr) != ports.RuntimeOverflow || !errors.Is(closeErr, ptyCloseErr) || !errors.Is(closeErr, storeCloseErr) {
 				t.Fatalf("Close error did not compose primary and cleanup: %v", closeErr)
 			}
-			if _, err := runtime.Current(context.Background()); ports.RuntimeCodeOf(err) != ports.RuntimeOverflow {
+			if _, err := runtime.Current(runtimeTestContext(t)); ports.RuntimeCodeOf(err) != ports.RuntimeOverflow {
 				t.Fatalf("Current err=%v", err)
 			}
 		}},
@@ -114,13 +120,13 @@ func TestSessionRuntimeLifecycle(t *testing.T) {
 					close(closeStarted)
 					return waitForSignal(releaseClose)
 				}).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
 			waitForRuntimeStartup(t, runtime, startupComplete)
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(runtimeTestContext(t))
 			result := make(chan error, 1)
 			go func() { result <- runtime.Close(ctx) }()
 			waitForTestSignal(t, closeStarted, "PTY close start")

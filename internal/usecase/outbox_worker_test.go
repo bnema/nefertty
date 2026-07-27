@@ -74,14 +74,15 @@ func TestOutboxWorkerFairness(t *testing.T) {
 			}).Maybe()
 			blockPTYEvents(pty)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
 			waitForTestSignal(t, firstEffect, "first outbox effect")
 			closeResult := make(chan error, 1)
-			go func() { closeResult <- runtime.Close(context.Background()) }()
+			ctx := runtimeTestContext(t)
+			go func() { closeResult <- runtime.Close(ctx) }()
 			close(releaseFirstEffect)
 			if err := receiveTestResult(t, closeResult, "runtime close during outbox backlog"); err != nil {
 				t.Fatal(err)
@@ -111,16 +112,16 @@ func TestOutboxWorker(t *testing.T) {
 			pty := portsmocks.NewMockPTYRuntime(t)
 			blockPTYEvents(pty)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			if _, err := runtime.Current(context.Background()); err != nil {
+			if _, err := runtime.Current(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 			waitForTestSignal(t, drained, "outbox drain completion")
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -138,16 +139,16 @@ func TestOutboxWorker(t *testing.T) {
 				Return(ports.PTYStatus{LeafID: 10, PTYID: 20}, nil).Once()
 			blockPTYEvents(pty)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			if _, err := runtime.Current(context.Background()); err != nil {
+			if _, err := runtime.Current(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 			waitForTestSignal(t, drained, "outbox drain completion")
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -167,16 +168,16 @@ func TestOutboxWorker(t *testing.T) {
 			terminateAck.NotBefore(effect)
 			blockPTYEvents(pty)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			if _, err := runtime.Current(context.Background()); err != nil {
+			if _, err := runtime.Current(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 			waitForTestSignal(t, drained, "outbox drain completion")
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -206,13 +207,13 @@ func TestOutboxWorker(t *testing.T) {
 			timer.EXPECT().C().Return(ticks).Maybe()
 			clock := portsmocks.NewMockClock(t)
 			clock.EXPECT().NewTimer(ports.RetryInitial).Return(timer).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, clock)
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, clock)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
 			waitForTestSignal(t, firstFailure, "first outbox acknowledgment failure")
-			state, err := runtime.State(context.Background())
+			state, err := runtime.State(runtimeTestContext(t))
 			if err != nil || state != ports.RuntimeDegraded {
 				t.Fatalf("state=%v err=%v", state, err)
 			}
@@ -223,8 +224,9 @@ func TestOutboxWorker(t *testing.T) {
 				err   error
 			}
 			stateResultChannel := make(chan stateResult, 1)
+			ctx := runtimeTestContext(t)
 			go func() {
-				got, stateErr := runtime.State(context.Background())
+				got, stateErr := runtime.State(ctx)
 				stateResultChannel <- stateResult{state: got, err: stateErr}
 			}()
 			close(releaseFinalHead)
@@ -233,7 +235,7 @@ func TestOutboxWorker(t *testing.T) {
 			if err != nil || state != ports.RuntimeReady {
 				t.Fatalf("state=%v err=%v", state, err)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -268,12 +270,12 @@ func TestOutboxWorker(t *testing.T) {
 			clock := portsmocks.NewMockClock(t)
 			firstTimer := clock.EXPECT().NewTimer(ports.RetryInitial).Return(reconcileTimer).Once()
 			clock.EXPECT().NewTimer(ports.RetryInitial).Return(outboxTimer).Once().NotBefore(firstTimer)
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, clock)
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, clock)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			state, err := runtime.State(context.Background())
+			state, err := runtime.State(runtimeTestContext(t))
 			if err != nil || state != ports.RuntimeDegraded {
 				t.Fatalf("state=%v err=%v", state, err)
 			}
@@ -284,8 +286,9 @@ func TestOutboxWorker(t *testing.T) {
 				err   error
 			}
 			stateResult := make(chan stateResponse, 1)
+			ctx := runtimeTestContext(t)
 			go func() {
-				state, stateErr := runtime.State(context.Background())
+				state, stateErr := runtime.State(ctx)
 				stateResult <- stateResponse{state: state, err: stateErr}
 			}()
 			close(releaseFinalHead)
@@ -293,7 +296,7 @@ func TestOutboxWorker(t *testing.T) {
 			if result.err != nil || result.state != ports.RuntimeReady {
 				t.Fatalf("state=%v err=%v", result.state, result.err)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -313,7 +316,7 @@ func TestOutboxWorker(t *testing.T) {
 				return ports.PTYEvent{}, ctx.Err()
 			}).Maybe()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -322,7 +325,7 @@ func TestOutboxWorker(t *testing.T) {
 			if got := ports.RuntimeCodeOf(runtime.Err()); got != ports.RuntimeInvariant {
 				t.Fatalf("fatal code=%v err=%v", got, runtime.Err())
 			}
-			if err := runtime.Close(context.Background()); ports.RuntimeCodeOf(err) != ports.RuntimeInvariant {
+			if err := runtime.Close(runtimeTestContext(t)); ports.RuntimeCodeOf(err) != ports.RuntimeInvariant {
 				t.Fatalf("Close err=%v", err)
 			}
 		}},
@@ -340,7 +343,7 @@ func TestOutboxWorker(t *testing.T) {
 				return ports.PTYEvent{}, ctx.Err()
 			}).Maybe()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -405,7 +408,7 @@ func TestOutboxRecoveryErrorStopsAdmissions(t *testing.T) {
 				return ports.PTYEvent{}, ctx.Err()
 			}).Maybe()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -414,7 +417,7 @@ func TestOutboxRecoveryErrorStopsAdmissions(t *testing.T) {
 			if runtime.Err() == nil || ports.RuntimeCodeOf(runtime.Err()) != ports.RuntimeRecoveryRequired {
 				t.Fatalf("Err=%v", runtime.Err())
 			}
-			_, applyErr := runtime.Apply(context.Background(), domain.VersionedCommand{Command: domain.NewCreateMonitor()})
+			_, applyErr := runtime.Apply(runtimeTestContext(t), domain.VersionedCommand{Command: domain.NewCreateMonitor()})
 			if applyErr == nil {
 				t.Fatal("Apply succeeded after recovery-required")
 			}
@@ -472,13 +475,13 @@ func TestOutboxBackoff(t *testing.T) {
 				previous = call
 			}
 			timers[len(timers)-1].EXPECT().Stop().Return(true).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, clock)
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, clock)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
 			waitForTestSignal(t, attempted, "initial outbox attempt")
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -497,11 +500,11 @@ func TestOutboxBackoff(t *testing.T) {
 					t.Fatalf("retry %d event=%+v", index+1, event)
 				}
 			}
-			state, err := runtime.State(context.Background())
+			state, err := runtime.State(runtimeTestContext(t))
 			if err != nil || state != ports.RuntimeDegraded {
 				t.Fatalf("state=%v err=%v", state, err)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -542,13 +545,13 @@ func TestOutboxBackoffReset(t *testing.T) {
 			clock := portsmocks.NewMockClock(t)
 			initialTimer := clock.EXPECT().NewTimer(ports.RetryInitial).Return(firstTimer).Once()
 			clock.EXPECT().NewTimer(ports.RetryInitial).Return(secondTimer).Once().NotBefore(initialTimer)
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, clock)
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, clock)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
 			waitForTestSignal(t, firstFailure, "initial outbox failure")
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -563,7 +566,7 @@ func TestOutboxBackoffReset(t *testing.T) {
 			if event := receiveSessionEvent(t, subscription.Events()); event.Kind != ports.SessionEventRuntimeDegraded || event.ErrCode != ports.PTYUnavailable || event.PersistenceErrCode != "" || event.RetryAfter != ports.RetryInitial {
 				t.Fatalf("new head event=%+v", event)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -618,13 +621,13 @@ func TestDualRetryHealthSelection(t *testing.T) {
 			outboxTimerCall := clock.EXPECT().NewTimer(ports.RetryInitial).Return(outboxTimer).Once().NotBefore(firstTimerCall)
 			clock.EXPECT().NewTimer(2 * ports.RetryInitial).Return(secondReconcileTimer).Once().NotBefore(outboxTimerCall)
 
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, clock)
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, clock)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
 			waitForTestSignal(t, outboxAttempt, "initial outbox failure")
-			first, err := runtime.Subscribe(context.Background())
+			first, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -633,7 +636,7 @@ func TestDualRetryHealthSelection(t *testing.T) {
 
 			firstReconcileTick <- time.Time{}
 			waitForTestSignal(t, reconcileAttempt, "reconcile retry")
-			second, err := runtime.Subscribe(context.Background())
+			second, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}

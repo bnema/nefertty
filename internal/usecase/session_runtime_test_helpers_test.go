@@ -9,6 +9,13 @@ import (
 	"github.com/bnema/nefertty/internal/ports"
 )
 
+func runtimeTestContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), concurrencyTestTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func cleanupSessionRuntime(t *testing.T, runtime *SessionRuntime) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -23,12 +30,17 @@ func cleanupSessionRuntime(t *testing.T, runtime *SessionRuntime) {
 func cleanupSessionSubscription(t *testing.T, subscription ports.SessionSubscription) {
 	t.Helper()
 	t.Cleanup(func() {
-		result := make(chan error, 1)
-		go func() { result <- subscription.Close() }()
-		if err := receiveTestResult(t, result, "subscription cleanup"); err != nil {
+		if err := closeSessionSubscription(t, subscription); err != nil {
 			t.Errorf("subscription cleanup: %v", err)
 		}
 	})
+}
+
+func closeSessionSubscription(t *testing.T, subscription ports.SessionSubscription) error {
+	t.Helper()
+	result := make(chan error, 1)
+	go func() { result <- subscription.Close() }()
+	return receiveTestResult(t, result, "subscription close")
 }
 
 func waitForTestSignal(t *testing.T, signal <-chan struct{}, operation string) {
@@ -39,9 +51,7 @@ func waitForTestSignal(t *testing.T, signal <-chan struct{}, operation string) {
 func waitForRuntimeStartup(t *testing.T, runtime *SessionRuntime, signal <-chan struct{}) {
 	t.Helper()
 	waitForTestSignal(t, signal, "startup outbox check")
-	ctx, cancel := context.WithTimeout(context.Background(), concurrencyTestTimeout)
-	defer cancel()
-	if _, err := runtime.State(ctx); err != nil {
+	if _, err := runtime.State(runtimeTestContext(t)); err != nil {
 		t.Fatalf("startup coordinator barrier: %v", err)
 	}
 }

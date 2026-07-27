@@ -37,21 +37,22 @@ func TestSessionRuntimeIO(t *testing.T) {
 					return nil
 				}).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
 			input := []byte("hello")
 			result := make(chan error, 1)
-			go func() { result <- runtime.WritePTY(context.Background(), 20, input) }()
+			ctx := runtimeTestContext(t)
+			go func() { result <- runtime.WritePTY(ctx, 20, input) }()
 			waitForTestSignal(t, invoked, "PTY write invocation")
 			input[0] = 'X'
 			close(proceed)
 			if err := receiveTestResult(t, result, "PTY write result"); err != nil {
 				t.Fatal(err)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -75,17 +76,17 @@ func TestSessionRuntimeIO(t *testing.T) {
 			timer.EXPECT().C().Return(ticks).Maybe()
 			clock := portsmocks.NewMockClock(t)
 			clock.EXPECT().NewTimer(ports.RetryInitial).Return(timer).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, clock)
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, clock)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			if err := runtime.ResizePTY(context.Background(), 20, wantSize); err != nil {
+			if err := runtime.ResizePTY(runtimeTestContext(t), 20, wantSize); err != nil {
 				t.Fatal(err)
 			}
 			ticks <- time.Time{}
 			waitForTestSignal(t, retried, "PTY resize retry")
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -101,12 +102,12 @@ func TestSessionRuntimeIO(t *testing.T) {
 			pty.EXPECT().Resize(mock.Anything, domain.ObjectID(20), ports.PTYSize{Rows: 40, Cols: 120}).Return(resizeErr).Once()
 			blockPTYEvents(pty)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			err = runtime.ResizePTY(context.Background(), 20, ports.PTYSize{Rows: 40, Cols: 120})
+			err = runtime.ResizePTY(runtimeTestContext(t), 20, ports.PTYSize{Rows: 40, Cols: 120})
 			if err != resizeErr {
 				t.Fatalf("ResizePTY err=%v want=%v", err, resizeErr)
 			}
@@ -118,16 +119,16 @@ func TestSessionRuntimeIO(t *testing.T) {
 			pty := portsmocks.NewMockPTYRuntime(t)
 			blockPTYEvents(pty)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			err = runtime.ResizePTY(context.Background(), 20, ports.PTYSize{Rows: 24, Cols: 80})
+			err = runtime.ResizePTY(runtimeTestContext(t), 20, ports.PTYSize{Rows: 24, Cols: 80})
 			if ports.RuntimeCodeOf(err) != ports.PTYNotFound {
 				t.Fatalf("ResizePTY err=%v", err)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},

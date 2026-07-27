@@ -31,18 +31,18 @@ func TestSessionSubscription(t *testing.T) {
 			firstCall := pty.EXPECT().Baseline(mock.Anything).Return(firstBaseline, nil).Once()
 			pty.EXPECT().Baseline(mock.Anything).Return(secondBaseline, nil).Once().NotBefore(firstCall)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			first, err := runtime.Subscribe(context.Background())
+			first, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionSubscription(t, first)
 			firstReady := receiveSessionEvent(t, first.Events())
-			second, err := runtime.Subscribe(context.Background())
+			second, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,13 +70,13 @@ func TestSessionSubscription(t *testing.T) {
 			if string(secondEvent.Output.Data) != "world" {
 				t.Fatalf("subscriber output shared: %q", secondEvent.Output.Data)
 			}
-			if err := first.Close(); err != nil {
+			if err := closeSessionSubscription(t, first); err != nil {
 				t.Fatal(err)
 			}
-			if err := first.Close(); err != nil {
+			if err := closeSessionSubscription(t, first); err != nil {
 				t.Fatal(err)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -90,12 +90,12 @@ func TestSessionSubscription(t *testing.T) {
 			firstBaseline := pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
 			pty.EXPECT().Baseline(mock.Anything).Return(nil, ports.NewRuntimeError(ports.RuntimeOverflow, nil)).Once().NotBefore(firstBaseline)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			first, err := runtime.Subscribe(context.Background())
+			first, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +103,7 @@ func TestSessionSubscription(t *testing.T) {
 			if event := receiveSessionEvent(t, first.Events()); event.Kind != ports.SessionEventRuntimeReady {
 				t.Fatalf("initial runtime event=%+v", event)
 			}
-			second, err := runtime.Subscribe(context.Background())
+			second, err := runtime.Subscribe(runtimeTestContext(t))
 			if second != nil || ports.RuntimeCodeOf(err) != ports.ClientBusy {
 				t.Fatalf("second=%v err=%v", second, err)
 			}
@@ -111,7 +111,7 @@ func TestSessionSubscription(t *testing.T) {
 			if event := receiveSessionEvent(t, first.Events()); event.Kind != ports.SessionEventPTYOutput || string(event.Output.Data) != "x" {
 				t.Fatalf("existing subscriber event=%+v", event)
 			}
-			if _, err := runtime.Current(context.Background()); err != nil {
+			if _, err := runtime.Current(runtimeTestContext(t)); err != nil {
 				t.Fatalf("runtime stopped after pin overflow: %v", err)
 			}
 		}},
@@ -135,12 +135,12 @@ func TestSessionSubscription(t *testing.T) {
 			baseline.EXPECT().Release().Run(func() { close(released) }).Return().Once()
 			pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(runtimeTestContext(t))
 			result := make(chan error, 1)
 			go func() {
 				subscription, subscribeErr := runtime.Subscribe(ctx)
@@ -155,7 +155,7 @@ func TestSessionSubscription(t *testing.T) {
 				t.Fatalf("Subscribe err=%v", err)
 			}
 			close(releaseBaseline)
-			if _, err := runtime.Current(context.Background()); err != nil {
+			if _, err := runtime.Current(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -166,7 +166,7 @@ func TestSessionSubscription(t *testing.T) {
 			if len(runtime.subscriptions) != 0 {
 				t.Fatalf("subscriptions retained = %d, want 0", len(runtime.subscriptions))
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -180,12 +180,12 @@ func TestSessionSubscription(t *testing.T) {
 			baseline := replayBaseline(t, 20, 0, released)
 			pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -203,13 +203,13 @@ func TestSessionSubscription(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("baseline was not released on overflow")
 			}
-			if _, err := runtime.Current(context.Background()); err != nil {
+			if _, err := runtime.Current(runtimeTestContext(t)); err != nil {
 				t.Fatalf("runtime stopped after subscriber overflow: %v", err)
 			}
-			if err := subscription.Close(); err != nil {
+			if err := closeSessionSubscription(t, subscription); err != nil {
 				t.Fatal(err)
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -227,12 +227,12 @@ func TestSessionSubscription(t *testing.T) {
 			baseline := replayBaseline(t, 20, 0, nil)
 			pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -244,7 +244,7 @@ func TestSessionSubscription(t *testing.T) {
 			if subscription.State().Snapshot.Revision() != 0 || subscription.Barrier() != 0 {
 				t.Fatalf("baseline revision=%d barrier=%d", subscription.State().Snapshot.Revision(), subscription.Barrier())
 			}
-			applied, err := runtime.Apply(context.Background(), domain.VersionedCommand{ExpectedRevision: 0, Command: domain.NewCreateMonitor()})
+			applied, err := runtime.Apply(runtimeTestContext(t), domain.VersionedCommand{ExpectedRevision: 0, Command: domain.NewCreateMonitor()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -252,14 +252,14 @@ func TestSessionSubscription(t *testing.T) {
 			if event.Kind != ports.SessionEventSnapshotChanged || event.Sequence != 2 || event.State.Snapshot.Revision() != 1 {
 				t.Fatalf("event=%+v", event)
 			}
-			current, err := runtime.Current(context.Background())
+			current, err := runtime.Current(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if applied.Snapshot != event.State.Snapshot || current.Snapshot == event.State.Snapshot || current.Snapshot == applied.Snapshot {
 				t.Fatal("snapshot event did not share the immutable response snapshot or shared authority storage")
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -272,12 +272,12 @@ func TestSessionSubscription(t *testing.T) {
 			baseline := replayBaseline(t, 20, 0, nil)
 			pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -285,7 +285,7 @@ func TestSessionSubscription(t *testing.T) {
 			if event := receiveSessionEvent(t, subscription.Events()); event.Kind != ports.SessionEventRuntimeReady {
 				t.Fatalf("initial event=%+v", event)
 			}
-			state, err := runtime.Apply(context.Background(), domain.VersionedCommand{ExpectedRevision: 1, Command: domain.NewCreateMonitor()})
+			state, err := runtime.Apply(runtimeTestContext(t), domain.VersionedCommand{ExpectedRevision: 1, Command: domain.NewCreateMonitor()})
 			var reduceErr *domain.ReduceError
 			if !errors.As(err, &reduceErr) || reduceErr.Code != domain.ReduceStaleRevision {
 				t.Fatalf("Apply err=%v", err)
@@ -298,7 +298,7 @@ func TestSessionSubscription(t *testing.T) {
 				t.Fatalf("stale Apply published event=%+v", event)
 			default:
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -320,12 +320,12 @@ func TestSessionSubscription(t *testing.T) {
 			timer.EXPECT().Stop().Return(true).Once()
 			clock := portsmocks.NewMockClock(t)
 			clock.EXPECT().NewTimer(ports.RetryInitial).Return(timer).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, clock)
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, clock)
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -336,7 +336,7 @@ func TestSessionSubscription(t *testing.T) {
 				t.Fatalf("event=%+v barrier=%d", event, subscription.Barrier())
 			}
 			waitForRuntimeStartup(t, runtime, startupComplete)
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -363,17 +363,17 @@ func TestSessionSubscription(t *testing.T) {
 			firstCall := pty.EXPECT().Baseline(mock.Anything).Return(firstBaseline, nil).Once()
 			pty.EXPECT().Baseline(mock.Anything).Return(secondBaseline, nil).Once().NotBefore(firstCall)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			first, err := runtime.Subscribe(context.Background())
+			first, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionSubscription(t, first)
-			second, err := runtime.Subscribe(context.Background())
+			second, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -384,7 +384,7 @@ func TestSessionSubscription(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			applied, err := runtime.Apply(context.Background(), domain.VersionedCommand{ExpectedRevision: 4, Command: command})
+			applied, err := runtime.Apply(runtimeTestContext(t), domain.VersionedCommand{ExpectedRevision: 4, Command: command})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -410,21 +410,21 @@ func TestSessionSubscription(t *testing.T) {
 			baseline := replayBaseline(t, 20, 0, released)
 			pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionSubscription(t, subscription)
 			receiveSessionEvent(t, subscription.Events())
-			if _, err := runtime.Apply(context.Background(), domain.VersionedCommand{ExpectedRevision: 0, Command: domain.NewCreateMonitor()}); err != nil {
+			if _, err := runtime.Apply(runtimeTestContext(t), domain.VersionedCommand{ExpectedRevision: 0, Command: domain.NewCreateMonitor()}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := runtime.Apply(context.Background(), domain.VersionedCommand{ExpectedRevision: 1, Command: domain.NewCreateMonitor()}); err != nil {
+			if _, err := runtime.Apply(runtimeTestContext(t), domain.VersionedCommand{ExpectedRevision: 1, Command: domain.NewCreateMonitor()}); err != nil {
 				t.Fatal(err)
 			}
 			waitForTestSignal(t, released, "slow subscriber baseline release")
@@ -461,7 +461,7 @@ func TestAcceptedSubscribeCancellationReclaimsCoordinatorOwnedBaseline(t *testin
 			baseline.EXPECT().Release().Run(func() { close(released) }).Return().Once()
 			pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -495,7 +495,7 @@ func TestAcceptedSubscribeCancellationReclaimsCoordinatorOwnedBaseline(t *testin
 				t.Fatal("canceled accepted subscribe retained its baseline pin")
 			}
 
-			responsiveCtx, cancelResponsive := context.WithTimeout(context.Background(), time.Second)
+			responsiveCtx, cancelResponsive := context.WithTimeout(runtimeTestContext(t), time.Second)
 			defer cancelResponsive()
 			if _, err := runtime.Current(responsiveCtx); err != nil {
 				t.Fatalf("coordinator remained blocked after subscribe cancellation: %v", err)
@@ -512,7 +512,7 @@ func TestAcceptedSubscribeCancellationReclaimsCoordinatorOwnedBaseline(t *testin
 				t.Fatalf("canceled subscribe transferred response=%+v", abandoned)
 			default:
 			}
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -550,12 +550,12 @@ func TestPTYExitHandling(t *testing.T) {
 			pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
 			pty.EXPECT().Terminate(mock.Anything, domain.ObjectID(20)).Return(nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -572,7 +572,7 @@ func TestPTYExitHandling(t *testing.T) {
 				t.Fatalf("events out of order: first=%+v second=%+v", first, second)
 			}
 			waitForTestSignal(t, drained, "exit outbox drain completion")
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -590,12 +590,12 @@ func TestPTYExitHandling(t *testing.T) {
 			baseline := replayBaseline(t, 20, 0, nil)
 			pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -674,12 +674,12 @@ func TestFatalRuntimeHealthEvents(t *testing.T) {
 			baseline := replayBaseline(t, 20, 0, nil)
 			pty.EXPECT().Baseline(mock.Anything).Return(baseline, nil).Once()
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -691,7 +691,7 @@ func TestFatalRuntimeHealthEvents(t *testing.T) {
 			if tt.runtimeErr != nil {
 				close(fatal)
 			} else {
-				_, err = runtime.Apply(context.Background(), domain.VersionedCommand{ExpectedRevision: 0, Command: domain.NewCreateMonitor()})
+				_, err = runtime.Apply(runtimeTestContext(t), domain.VersionedCommand{ExpectedRevision: 0, Command: domain.NewCreateMonitor()})
 				if !errors.Is(err, tt.persistErr) {
 					t.Fatalf("Apply err=%v", err)
 				}
@@ -757,12 +757,12 @@ func TestSessionRuntimeConcurrentCommandAndExit(t *testing.T) {
 			effect := pty.EXPECT().Terminate(mock.Anything, domain.ObjectID(20)).Return(nil).Once()
 			ack.NotBefore(effect)
 			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
-			runtime, err := NewSessionRuntime(context.Background(), authority, pty, portsmocks.NewMockClock(t))
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
-			subscription, err := runtime.Subscribe(context.Background())
+			subscription, err := runtime.Subscribe(runtimeTestContext(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -776,8 +776,9 @@ func TestSessionRuntimeConcurrentCommandAndExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			applyResult := make(chan error, 1)
+			ctx := runtimeTestContext(t)
 			go func() {
-				_, applyErr := runtime.Apply(context.Background(), domain.VersionedCommand{ExpectedRevision: 4, Command: command})
+				_, applyErr := runtime.Apply(ctx, domain.VersionedCommand{ExpectedRevision: 4, Command: command})
 				applyResult <- applyErr
 			}()
 			waitForTestSignal(t, commitEntered, "command commit entry")
@@ -796,12 +797,12 @@ func TestSessionRuntimeConcurrentCommandAndExit(t *testing.T) {
 			if open && (third.Kind != ports.SessionEventSnapshotChanged || third.State.Snapshot.Revision() != 6 || second.Sequence >= third.Sequence) {
 				t.Fatalf("third event=%+v", third)
 			}
-			current, err := runtime.Current(context.Background())
+			current, err := runtime.Current(runtimeTestContext(t))
 			if err != nil || current.Snapshot.Revision() != 6 {
 				t.Fatalf("current revision=%d err=%v", current.Snapshot.Revision(), err)
 			}
 			waitForTestSignal(t, drained, "exit outbox drain completion")
-			if err := runtime.Close(context.Background()); err != nil {
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}
 		}},
