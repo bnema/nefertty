@@ -22,6 +22,7 @@ func TestReplayStore(t *testing.T) {
 		{name: "evicts the local oldest and keeps truncation sticky", run: testReplayLocalEviction},
 		{name: "evicts the global oldest across PTYs", run: testReplayGlobalEviction},
 		{name: "pins immutable sorted baselines until idempotent release", run: testReplayPins},
+		{name: "shares immutable pinned bytes within the absolute budget", run: testReplaySharedPinnedBudget},
 		{name: "release makes pinned replay data inaccessible", run: testReplayReleaseDropsReferences},
 		{name: "retires terminal PTYs while preserving pins", run: testReplayRetirement},
 		{name: "rejects pin sets beyond the transient budget", run: testReplayPinLimit},
@@ -139,9 +140,12 @@ func testReplayPins(t *testing.T) {
 		t.Fatalf("live/pinned bytes = %d/%d, want 3/3", live, pinned)
 	}
 	first := baseline.Replays()
-	first[0].Chunks[0].Data[0] = 'X'
-	if got := baseline.Replays()[0].Chunks[0].Data; !bytes.Equal(got, []byte("old")) {
-		t.Fatalf("baseline defensive copy = %q, want old", got)
+	if got := first[0].Chunks[0].Data; !bytes.Equal(got, []byte("old")) {
+		t.Fatalf("immutable pinned data = %q, want old", got)
+	}
+	second := baseline.Replays()
+	if &first[0].Chunks[0].Data[0] != &second[0].Chunks[0].Data[0] {
+		t.Fatal("baseline did not preserve immutable pinned byte references")
 	}
 	baseline.Release()
 	baseline.Release()
@@ -150,6 +154,37 @@ func testReplayPins(t *testing.T) {
 	store.mu.Unlock()
 	if pinned != 0 {
 		t.Fatalf("pinned bytes after release = %d, want 0", pinned)
+	}
+}
+
+func testReplaySharedPinnedBudget(t *testing.T) {
+	store := newReplayStore(replayLimits{chunkBytes: 4, ptyBytes: 8, liveBytes: 4, pinnedBytes: 4})
+	if _, err := store.append(9, []byte("old!")); err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := store.baseline(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer baseline.Release()
+
+	first := baseline.Replays()[0].Chunks[0].Data
+	second := baseline.Replays()[0].Chunks[0].Data
+	if &first[0] != &second[0] {
+		t.Fatal("repeated Replays calls copied immutable pinned bytes")
+	}
+	if _, err := store.append(9, []byte("new!")); err != nil {
+		t.Fatal(err)
+	}
+
+	store.mu.Lock()
+	live, pinned := store.liveByteCount, store.pinnedByteCount
+	store.mu.Unlock()
+	if got, want := live+pinned, store.limits.liveBytes+store.limits.pinnedBytes; got != want {
+		t.Fatalf("live plus evicted pinned bytes = %d, want absolute bound %d", got, want)
+	}
+	if next, err := store.baseline(context.Background()); ports.RuntimeCodeOf(err) != ports.RuntimeOverflow || next != nil {
+		t.Fatalf("baseline beyond absolute bound = %v, code %v; want nil RuntimeOverflow", next, ports.RuntimeCodeOf(err))
 	}
 }
 

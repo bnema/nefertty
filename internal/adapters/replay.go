@@ -229,7 +229,7 @@ func (b *replayBaseline) Replays() []ports.PTYReplay {
 		for chunkIndex, chunk := range pinned.chunks {
 			replay.Chunks[chunkIndex] = ports.ReplayChunk{
 				Offset: chunk.offset,
-				Data:   append([]byte(nil), chunk.data...),
+				Data:   chunk.data,
 			}
 		}
 		replays[index] = replay

@@ -3,6 +3,7 @@
 package adapters
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -84,18 +85,24 @@ type ptyProcess struct {
 	pgid   int
 	size   ports.PTYSize
 
-	resizeMu      sync.Mutex
-	writeRequests chan ptyWriteRequest
-	writerStop    chan struct{}
-	writerDone    chan struct{}
-	done          chan struct{}
-	readerDone    chan struct{}
-	waitCommand   func(*exec.Cmd) error
+	resizeMu       sync.Mutex
+	writeRequests  chan ptyWriteRequest
+	writerStop     chan struct{}
+	writerStopOnce sync.Once
+	writerDone     chan struct{}
+	done           chan struct{}
+	readerDone     chan struct{}
+	waitCommand    func(*exec.Cmd) error
 }
 
 type ptyWriteRequest struct {
+	ctx    context.Context
 	data   []byte
 	result chan error
+}
+
+func (process *ptyProcess) stopWriter() {
+	process.writerStopOnce.Do(func() { close(process.writerStop) })
 }
 
 func newPTYCommand(shell shellSpec) *exec.Cmd {

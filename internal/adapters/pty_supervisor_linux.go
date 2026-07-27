@@ -17,9 +17,13 @@ import (
 	"github.com/bnema/nefertty/internal/ports"
 	"github.com/creack/pty"
 	"github.com/moby/sys/user"
+	"golang.org/x/sys/unix"
 )
 
-const maxPTYEvents = 256
+const (
+	maxPTYEvents       = 256
+	ptyWritePollMillis = 100
+)
 
 var (
 	errPTYIdentityConflict = errors.New("PTY ID is already owned by another leaf")
@@ -37,6 +41,7 @@ type supervisorConfig struct {
 	terminationGrace time.Duration
 	readFile         func(*os.File, []byte) (int, error)
 	writeFile        func(*os.File, []byte) (int, error)
+	waitWritable     func(*os.File, context.Context, <-chan struct{}) error
 	resizeFile       func(*os.File, *pty.Winsize) error
 	signalGroup      func(int, syscall.Signal) error
 	waitCommand      func(*exec.Cmd) error
@@ -66,6 +71,7 @@ type PTYSupervisor struct {
 	terminationGrace time.Duration
 	readFile         func(*os.File, []byte) (int, error)
 	writeFile        func(*os.File, []byte) (int, error)
+	waitWritable     func(*os.File, context.Context, <-chan struct{}) error
 	resizeFile       func(*os.File, *pty.Winsize) error
 	signalGroup      func(int, syscall.Signal) error
 	waitCommand      func(*exec.Cmd) error
@@ -96,10 +102,15 @@ func newPTYSupervisor(config supervisorConfig) *PTYSupervisor {
 		config.terminationGrace = ports.TerminationGrace
 	}
 	if config.writeFile == nil {
-		config.writeFile = func(file *os.File, data []byte) (int, error) { return file.Write(data) }
+		config.writeFile = func(file *os.File, data []byte) (int, error) {
+			return unix.Write(int(file.Fd()), data)
+		}
 	}
 	if config.readFile == nil {
 		config.readFile = func(file *os.File, data []byte) (int, error) { return file.Read(data) }
+	}
+	if config.waitWritable == nil {
+		config.waitWritable = waitPTYWritable
 	}
 	if config.resizeFile == nil {
 		config.resizeFile = pty.Setsize
@@ -126,6 +137,7 @@ func newPTYSupervisor(config supervisorConfig) *PTYSupervisor {
 		terminationGrace: config.terminationGrace,
 		readFile:         config.readFile,
 		writeFile:        config.writeFile,
+		waitWritable:     config.waitWritable,
 		resizeFile:       config.resizeFile,
 		signalGroup:      config.signalGroup,
 		waitCommand:      config.waitCommand,
@@ -258,6 +270,11 @@ func (s *PTYSupervisor) registerLaunched(
 			s.finishPendingLaunch(ptyID, pending, done, false)
 			return ports.PTYStatus{}, ports.NewRuntimeError(ports.PTYUnavailable, err)
 		}
+		if err := unix.SetNonblock(int(launched.master.Fd()), true); err != nil {
+			s.cleanupLaunched(launched)
+			s.finishPendingLaunch(ptyID, pending, done, false)
+			return ports.PTYStatus{}, ports.NewRuntimeError(ports.PTYUnavailable, err)
+		}
 
 		s.barrier.Lock()
 		s.mu.Lock()
@@ -335,31 +352,94 @@ func (s *PTYSupervisor) writeProcess(process *ptyProcess) {
 	defer close(process.writerDone)
 	for {
 		select {
+		case <-process.writerStop:
+			return
+		default:
+		}
+		select {
 		case request := <-process.writeRequests:
-			request.result <- s.writeFull(process.master, request.data)
+			request.result <- s.writeFull(request.ctx, process, request.data)
 		case <-process.writerStop:
 			return
 		}
 	}
 }
 
-func (s *PTYSupervisor) writeFull(master *os.File, data []byte) error {
+func (s *PTYSupervisor) writeFull(ctx context.Context, process *ptyProcess, data []byte) error {
 	for written := 0; written < len(data); {
-		n, err := s.writeFile(master, data[written:])
+		if err := ptyWriteInterrupted(ctx, process.writerStop); err != nil {
+			return writeRuntimeError(err)
+		}
+		n, err := s.writeFile(process.master, data[written:])
 		if n < 0 || n > len(data)-written {
 			return ports.NewRuntimeError(ports.PTYUnavailable, io.ErrShortWrite)
 		}
-		if n > 0 {
-			written += n
+		written += n
+		if err == nil {
+			if n == 0 {
+				return ports.NewRuntimeError(ports.PTYUnavailable, io.ErrShortWrite)
+			}
+			continue
 		}
-		if err != nil {
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EWOULDBLOCK) {
 			return ports.NewRuntimeError(ports.PTYUnavailable, err)
 		}
-		if n == 0 {
-			return ports.NewRuntimeError(ports.PTYUnavailable, io.ErrShortWrite)
+		if written == len(data) {
+			return nil
+		}
+		if err := s.waitWritable(process.master, ctx, process.writerStop); err != nil {
+			return writeRuntimeError(err)
 		}
 	}
 	return nil
+}
+
+func writeRuntimeError(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return ports.NewRuntimeError(ports.PTYUnavailable, err)
+}
+
+func ptyWriteInterrupted(ctx context.Context, stop <-chan struct{}) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-stop:
+		return os.ErrClosed
+	default:
+		return nil
+	}
+}
+
+func waitPTYWritable(master *os.File, ctx context.Context, stop <-chan struct{}) error {
+	pollFDs := []unix.PollFd{{Fd: int32(master.Fd()), Events: unix.POLLOUT}}
+	for {
+		if err := ptyWriteInterrupted(ctx, stop); err != nil {
+			return err
+		}
+		pollFDs[0].Revents = 0
+		ready, err := unix.Poll(pollFDs, ptyWritePollMillis)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if ready == 0 {
+			continue
+		}
+		events := pollFDs[0].Revents
+		if events&unix.POLLOUT != 0 {
+			return nil
+		}
+		if events&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+			return os.ErrClosed
+		}
+	}
 }
 
 func (s *PTYSupervisor) readProcess(process *ptyProcess) {
@@ -397,16 +477,18 @@ func (s *PTYSupervisor) stopTerminalProducer(process *ptyProcess) {
 	if err := s.signalGroup(process.pgid, syscall.SIGKILL); err == nil || errors.Is(err, os.ErrProcessDone) {
 		return
 	}
+	process.stopWriter()
+	<-process.writerDone
 	_ = process.master.Close()
 	_ = process.cmd.Process.Kill()
 }
 
 func (s *PTYSupervisor) waitProcess(process *ptyProcess) {
 	_ = process.waitCommand(process.cmd)
-	_ = process.master.Close()
-	close(process.writerStop)
-	<-process.readerDone
+	process.stopWriter()
 	<-process.writerDone
+	_ = process.master.Close()
+	<-process.readerDone
 
 	s.barrier.Lock()
 	s.replay.retire(process.ptyID)
@@ -496,6 +578,8 @@ func (s *PTYSupervisor) Terminate(ctx context.Context, ptyID domain.ObjectID) er
 }
 
 func (s *PTYSupervisor) fallbackSignalFailure(process *ptyProcess, signalErr error) error {
+	process.stopWriter()
+	<-process.writerDone
 	var cleanupErr error
 	if err := process.master.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
 		cleanupErr = errors.Join(cleanupErr, err)
@@ -529,6 +613,7 @@ func (s *PTYSupervisor) Write(ctx context.Context, ptyID domain.ObjectID, data [
 	}
 
 	request := ptyWriteRequest{
+		ctx:    ctx,
 		data:   append([]byte(nil), data...),
 		result: make(chan error, 1),
 	}

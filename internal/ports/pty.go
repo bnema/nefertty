@@ -65,14 +65,16 @@ type PTYEvent struct {
 }
 
 // ReplayChunk is an immutable output slice. Data returned through PTYBaseline
-// is a defensive copy and can be retained or mutated by the caller.
+// is reference-backed and valid until that baseline is released; callers must
+// not mutate it.
 type ReplayChunk struct {
 	Offset uint64
 	Data   []byte
 }
 
 // PTYReplay is a replay view for one PTY. Chunks returned through PTYBaseline
-// are defensive copies and can be retained or mutated by the caller.
+// share immutable Data references that are valid until baseline release;
+// callers must not mutate them.
 type PTYReplay struct {
 	PTYID                   domain.ObjectID
 	FirstOffset, NextOffset uint64
@@ -80,10 +82,11 @@ type PTYReplay struct {
 	Chunks                  []ReplayChunk
 }
 
-// PTYBaseline is a pinned, atomic status and replay view. Statuses and Replays
-// return defensive copies, including every nested replay Data slice. Release is
-// idempotent, releases all replay pins and retained replay data, and causes all
-// subsequent Replays calls to return nil.
+// PTYBaseline is a pinned, atomic status and replay view. Statuses and replay
+// metadata are copied, while nested replay Data slices share immutable pinned
+// bytes. Release is idempotent, invalidates prior replay views, releases all
+// replay pins and retained replay data, and causes subsequent Replays calls to
+// return nil.
 type PTYBaseline interface {
 	Statuses() []PTYStatus
 	Replays() []PTYReplay

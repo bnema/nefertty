@@ -31,15 +31,16 @@ func TestPTYSupervisor(t *testing.T) {
 		{name: "ensure is idempotent and rejects a conflicting leaf", run: testPTYEnsureIdentity},
 		{name: "round trips full input through real PTY output", run: testPTYInputOutput},
 		{name: "retries short writes until the complete input is written", run: testPTYShortWrite},
-		{name: "cancels a queued write behind one blocking writer", run: testPTYBlockedWriteCancellation},
+		{name: "interrupts blocked and queued writes on cancellation", run: testPTYBlockedWriteCancellation},
 		{name: "applies initial live and pending resize", run: testPTYResize},
 		{name: "reports spontaneous exit once after EOF or EIO", run: testPTYSpontaneousExit},
 		{name: "treats EOF and EIO reads independently as normal", run: testPTYReadEnd},
 		{name: "kills a producer after an unexpected read failure", run: testPTYReadFailure},
 		{name: "unblocks a blocked master read during termination", run: testPTYBlockedReadTermination},
+		{name: "interrupts a blocked master write during termination and close", run: testPTYBlockedWriteShutdown},
 		{name: "waits exactly once for a registered process", run: testPTYUniqueWait},
 		{name: "terminates absent PTYs and escalates TERM to KILL", run: testPTYTerminate},
-		{name: "returns sorted defensive status and replay baseline", run: testPTYBaseline},
+		{name: "returns sorted status and immutable replay baseline", run: testPTYBaseline},
 		{name: "retires replay metadata for terminal PTYs", run: testPTYReplayRetirement},
 		{name: "marks event queue saturation fatal", run: testPTYEventOverflow},
 		{name: "reports start failure and validates unavailable operations", run: testPTYFailures},
@@ -139,6 +140,64 @@ func testPTYBlockedReadTermination(t *testing.T) {
 	case <-process.readerDone:
 	case <-ctx.Done():
 		t.Fatalf("blocked master read did not unblock: %v", ctx.Err())
+	}
+}
+
+func testPTYBlockedWriteShutdown(t *testing.T) {
+	tests := []struct {
+		name string
+		stop func(context.Context, *PTYSupervisor) error
+	}{
+		{name: "terminate", stop: func(ctx context.Context, supervisor *PTYSupervisor) error {
+			return supervisor.Terminate(ctx, 2)
+		}},
+		{name: "close", stop: func(ctx context.Context, supervisor *PTYSupervisor) error {
+			return supervisor.Close(ctx)
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			waiting := make(chan struct{})
+			var waitingOnce sync.Once
+			supervisor := newTestPTYSupervisor(t, "trap 'exit 0' TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
+				config.writeFile = func(*os.File, []byte) (int, error) {
+					return 0, syscall.EAGAIN
+				}
+				config.waitWritable = func(_ *os.File, ctx context.Context, stop <-chan struct{}) error {
+					waitingOnce.Do(func() { close(waiting) })
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-stop:
+						return os.ErrClosed
+					}
+				}
+			})
+			if _, err := supervisor.Ensure(context.Background(), 1, 2, ports.PTYSize{Rows: 24, Cols: 80}); err != nil {
+				t.Fatal(err)
+			}
+			writeResult := make(chan error, 1)
+			go func() { writeResult <- supervisor.Write(context.Background(), 2, []byte("blocked")) }()
+			select {
+			case <-waiting:
+			case <-time.After(5 * time.Second):
+				t.Fatal("write did not block waiting for a writable master")
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := test.stop(ctx, supervisor); err != nil {
+				t.Fatalf("shutdown with blocked write: %v", err)
+			}
+			select {
+			case err := <-writeResult:
+				if ports.RuntimeCodeOf(err) != ports.PTYUnavailable {
+					t.Fatalf("blocked Write code = %v, want PTYUnavailable", ports.RuntimeCodeOf(err))
+				}
+			case <-ctx.Done():
+				t.Fatalf("blocked Write remained active after shutdown: %v", ctx.Err())
+			}
+		})
 	}
 }
 
@@ -322,11 +381,13 @@ func testPTYShortWrite(t *testing.T) {
 	var calls atomic.Int32
 	supervisor := newTestPTYSupervisor(t, "IFS= read -r line\nprintf 'seen:%s\\n' \"$line\"", func(config *supervisorConfig) {
 		config.writeFile = func(file *os.File, data []byte) (int, error) {
-			calls.Add(1)
+			if calls.Add(1) == 1 {
+				return 0, syscall.EINTR
+			}
 			if len(data) > 2 {
 				data = data[:2]
 			}
-			return file.Write(data)
+			return syscall.Write(int(file.Fd()), data)
 		}
 	})
 	if _, err := supervisor.Ensure(context.Background(), 1, 2, ports.PTYSize{Rows: 24, Cols: 80}); err != nil {
@@ -336,25 +397,35 @@ func testPTYShortWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitPTYOutputContaining(t, supervisor, 2, "seen:ping")
-	if calls.Load() < 3 {
-		t.Fatalf("write calls = %d, want at least 3", calls.Load())
+	if calls.Load() < 4 {
+		t.Fatalf("write calls = %d, want at least 4", calls.Load())
 	}
 }
 
 func testPTYBlockedWriteCancellation(t *testing.T) {
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	var releaseOnce sync.Once
+	waiting := make(chan struct{})
+	var waitingOnce sync.Once
+	var calls atomic.Int32
 	var writtenMu sync.Mutex
 	var written []byte
 	supervisor := newTestPTYSupervisor(t, "IFS= read -r line\nprintf 'seen:%s\\n' \"$line\"", func(config *supervisorConfig) {
 		config.writeFile = func(file *os.File, data []byte) (int, error) {
-			close(entered)
-			<-release
-			writtenMu.Lock()
-			written = append([]byte(nil), data...)
-			writtenMu.Unlock()
-			return file.Write(data)
+			if calls.Add(1) == 1 {
+				writtenMu.Lock()
+				written = append([]byte(nil), data...)
+				writtenMu.Unlock()
+				return 0, syscall.EAGAIN
+			}
+			return syscall.Write(int(file.Fd()), data)
+		}
+		config.waitWritable = func(_ *os.File, ctx context.Context, stop <-chan struct{}) error {
+			waitingOnce.Do(func() { close(waiting) })
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-stop:
+				return os.ErrClosed
+			}
 		}
 	})
 	if _, err := supervisor.Ensure(context.Background(), 1, 2, ports.PTYSize{Rows: 24, Cols: 80}); err != nil {
@@ -366,38 +437,39 @@ func testPTYBlockedWriteCancellation(t *testing.T) {
 	firstResult := make(chan error, 1)
 	go func() { firstResult <- supervisor.Write(firstCtx, 2, firstData) }()
 	select {
-	case <-entered:
+	case <-waiting:
 	case <-time.After(5 * time.Second):
-		t.Fatal("first write did not block in the writer")
+		t.Fatal("first write did not block waiting for a writable master")
 	}
 	firstData[0] = 'X'
+
+	queuedCtx, cancelQueued := context.WithCancel(context.Background())
+	queuedResult := make(chan error, 1)
+	go func() { queuedResult <- supervisor.Write(queuedCtx, 2, []byte("queued\n")) }()
+	cancelQueued()
+	select {
+	case err := <-queuedResult:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("queued Write error = %v, want context canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued Write did not return after cancellation")
+	}
+
 	cancelFirst()
 	select {
 	case err := <-firstResult:
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("blocking Write error = %v, want context canceled", err)
 		}
-	case <-time.After(500 * time.Millisecond):
-		releaseOnce.Do(func() { close(release) })
+	case <-time.After(5 * time.Second):
 		t.Fatal("blocking Write did not return after cancellation")
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	secondResult := make(chan error, 1)
-	go func() { secondResult <- supervisor.Write(ctx, 2, []byte("second\n")) }()
-	cancel()
-	select {
-	case err := <-secondResult:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("queued Write error = %v, want context canceled", err)
-		}
-	case <-time.After(500 * time.Millisecond):
-		releaseOnce.Do(func() { close(release) })
-		t.Fatal("queued Write did not return after cancellation")
+	if err := supervisor.Write(context.Background(), 2, []byte("next\n")); err != nil {
+		t.Fatalf("Write after interrupted request: %v", err)
 	}
+	awaitPTYOutputContaining(t, supervisor, 2, "seen:next")
 
-	releaseOnce.Do(func() { close(release) })
-	awaitPTYOutputContaining(t, supervisor, 2, "seen:first")
 	writtenMu.Lock()
 	gotWritten := append([]byte(nil), written...)
 	writtenMu.Unlock()
@@ -659,9 +731,9 @@ func testPTYBaseline(t *testing.T) {
 	if len(replays) != 2 || replays[0].PTYID != 3 || replays[1].PTYID != 9 || !strings.Contains(string(replayData(replays[0])), "ready") || !strings.Contains(string(replayData(replays[1])), "ready") {
 		t.Fatalf("replays = %#v", replays)
 	}
-	replays[0].Chunks[0].Data[0] = 'X'
-	if bytes.Equal(replays[0].Chunks[0].Data, baseline.Replays()[0].Chunks[0].Data) {
-		t.Fatal("baseline Replays returned aliased data")
+	repeated := baseline.Replays()
+	if &replays[0].Chunks[0].Data[0] != &repeated[0].Chunks[0].Data[0] {
+		t.Fatal("baseline Replays copied immutable pinned data")
 	}
 }
 
