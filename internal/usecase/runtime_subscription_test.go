@@ -394,7 +394,7 @@ func TestSessionSubscription(t *testing.T) {
 				t.Fatal("immutable snapshot was cloned instead of shared across subscribers")
 			}
 		}},
-		{name: "queued snapshot disconnects slow subscriber and releases baseline", check: func(t *testing.T) {
+		{name: "queued snapshots remain ordered below capacity and retain baseline", check: func(t *testing.T) {
 			store, authority := runtimeAuthority(t, emptyPersistedState(t))
 			store.EXPECT().Head().Return(nil, false, nil).Maybe()
 			firstCommit := store.EXPECT().Commit(mock.MatchedBy(func(request ports.CommitRequest) bool {
@@ -427,12 +427,23 @@ func TestSessionSubscription(t *testing.T) {
 			if _, err := runtime.Apply(runtimeTestContext(t), domain.VersionedCommand{ExpectedRevision: 1, Command: domain.NewCreateMonitor()}); err != nil {
 				t.Fatal(err)
 			}
-			waitForTestSignal(t, released, "slow subscriber baseline release")
 			first := receiveSessionEvent(t, subscription.Events())
-			if first.Kind != ports.SessionEventSnapshotChanged || first.State.Snapshot.Revision() != 1 {
-				t.Fatalf("queued event=%+v", first)
+			second := receiveSessionEvent(t, subscription.Events())
+			if first.Kind != ports.SessionEventSnapshotChanged || first.State.Snapshot.Revision() != 1 ||
+				second.Kind != ports.SessionEventSnapshotChanged || second.State.Snapshot.Revision() != 2 ||
+				second.Sequence != first.Sequence+1 {
+				t.Fatalf("queued events=%+v %+v", first, second)
+			}
+			select {
+			case <-released:
+				t.Fatal("below-capacity snapshots released the baseline")
+			default:
+			}
+			if err := closeSessionSubscription(t, subscription); err != nil {
+				t.Fatal(err)
 			}
 			waitForClosedSessionEvents(t, subscription.Events())
+			waitForTestSignal(t, released, "subscription baseline release")
 		}},
 	}
 	for _, tt := range tests {
@@ -714,7 +725,7 @@ func TestSessionRuntimeConcurrentCommandAndExit(t *testing.T) {
 		name  string
 		check func(*testing.T)
 	}{
-		{name: "command commit and queued exit remain ordered until delivery or disconnect", check: func(t *testing.T) {
+		{name: "command commit and queued exit are delivered in order below capacity", check: func(t *testing.T) {
 			initial := persistedStateWithShells(t, []desiredPTY{{LeafID: 10, PTYID: 20}})
 			store, authority := runtimeAuthority(t, initial)
 			startupComplete := make(chan struct{})
@@ -787,21 +798,19 @@ func TestSessionRuntimeConcurrentCommandAndExit(t *testing.T) {
 			if err := receiveTestResult(t, applyResult, "command apply result"); err != nil {
 				t.Fatal(err)
 			}
+			waitForTestSignal(t, drained, "exit outbox drain completion")
 			first := receiveSessionEvent(t, subscription.Events())
 			second := receiveSessionEvent(t, subscription.Events())
+			third := receiveSessionEvent(t, subscription.Events())
 			if first.Kind != ports.SessionEventSnapshotChanged || first.State.Snapshot.Revision() != 5 ||
-				second.Kind != ports.SessionEventPTYExited || first.Sequence >= second.Sequence {
-				t.Fatalf("events=%+v %+v", first, second)
-			}
-			third, open := receiveTestValue(t, subscription.Events(), "second snapshot delivery or disconnect")
-			if open && (third.Kind != ports.SessionEventSnapshotChanged || third.State.Snapshot.Revision() != 6 || second.Sequence >= third.Sequence) {
-				t.Fatalf("third event=%+v", third)
+				second.Kind != ports.SessionEventPTYExited || second.Sequence != first.Sequence+1 ||
+				third.Kind != ports.SessionEventSnapshotChanged || third.State.Snapshot.Revision() != 6 || third.Sequence != second.Sequence+1 {
+				t.Fatalf("events=%+v %+v %+v", first, second, third)
 			}
 			current, err := runtime.Current(runtimeTestContext(t))
 			if err != nil || current.Snapshot.Revision() != 6 {
 				t.Fatalf("current revision=%d err=%v", current.Snapshot.Revision(), err)
 			}
-			waitForTestSignal(t, drained, "exit outbox drain completion")
 			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
 			}

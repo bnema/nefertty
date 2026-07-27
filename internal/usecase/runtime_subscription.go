@@ -131,11 +131,6 @@ func (r *SessionRuntime) publishEvent(event ports.SessionEvent) error {
 	r.sequence++
 	event.Sequence = r.sequence
 	for id, subscription := range r.subscriptions {
-		if event.Kind == ports.SessionEventSnapshotChanged && len(subscription.events) != 0 {
-			delete(r.subscriptions, id)
-			subscription.closeInternal()
-			continue
-		}
 		owned, publish, err := eventForSubscriber(event, subscription.watermarks)
 		if err != nil {
 			return err
