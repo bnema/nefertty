@@ -102,6 +102,7 @@ type liveQueue struct {
 
 func newLiveQueue(maxMessages, maxBytes int) *liveQueue {
 	return &liveQueue{
+		messages:    make([][]byte, 0, maxMessages),
 		maxMessages: maxMessages,
 		maxBytes:    maxBytes,
 		changed:     make(chan struct{}, 1),
@@ -123,6 +124,12 @@ func (q *liveQueue) PushBatch(messages [][]byte) error {
 	}
 	if len(messages) > q.maxMessages-(len(q.messages)-q.head) || batchBytes > q.maxBytes-q.bytes {
 		return ports.NewRuntimeError(ports.ClientBusy, errLiveQueueFull)
+	}
+	if q.head > 0 && len(q.messages)+len(messages) > q.maxMessages {
+		queued := copy(q.messages, q.messages[q.head:])
+		clear(q.messages[queued:])
+		q.messages = q.messages[:queued]
+		q.head = 0
 	}
 	for _, message := range messages {
 		q.messages = append(q.messages, append([]byte(nil), message...))

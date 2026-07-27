@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"testing"
 
@@ -153,6 +154,73 @@ func TestRequestIDsAreStrictlyIncreasingForConnectionLifetime(t *testing.T) {
 			}
 			if err != nil && ports.RuntimeCodeOf(err) != ports.ProtocolViolation {
 				t.Fatalf("request id sequence code = %v, want %v", ports.RuntimeCodeOf(err), ports.ProtocolViolation)
+			}
+		})
+	}
+}
+
+func TestLiveQueueBoundsBackingStorageWhileNonempty(t *testing.T) {
+	tests := []struct {
+		name       string
+		maxCount   int
+		maxBytes   int
+		iterations int
+	}{
+		{
+			name:       "alternating pops and pushes retain bounded storage",
+			maxCount:   ports.MaxClientMessages,
+			maxBytes:   ports.MaxClientPayload,
+			iterations: ports.MaxClientMessages * 32,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			queue := newLiveQueue(tt.maxCount, tt.maxBytes)
+			message := func(sequence uint64) []byte {
+				frame := make([]byte, 8)
+				binary.BigEndian.PutUint64(frame, sequence)
+				return frame
+			}
+			if err := queue.PushBatch([][]byte{message(0), message(1)}); err != nil {
+				t.Fatalf("PushBatch(initial) error = %v", err)
+			}
+
+			for sequence := 0; sequence < tt.iterations; sequence++ {
+				got, err := queue.Pop(context.Background())
+				if err != nil {
+					t.Fatalf("Pop(%d) error = %v", sequence, err)
+				}
+				if gotSequence := binary.BigEndian.Uint64(got); gotSequence != uint64(sequence) {
+					t.Fatalf("Pop(%d) sequence = %d, want %d", sequence, gotSequence, sequence)
+				}
+				queue.mu.Lock()
+				remainingCount := len(queue.messages) - queue.head
+				remainingBytes := queue.bytes
+				queue.mu.Unlock()
+				if remainingCount != 1 || remainingBytes != 8 {
+					t.Fatalf("iteration %d remaining count/bytes = %d/%d, want 1/8", sequence, remainingCount, remainingBytes)
+				}
+
+				if err := queue.PushBatch([][]byte{message(uint64(sequence + 2))}); err != nil {
+					t.Fatalf("PushBatch(%d) error = %v", sequence, err)
+				}
+
+				queue.mu.Lock()
+				queuedCount := len(queue.messages) - queue.head
+				queuedBytes := queue.bytes
+				backingLength := len(queue.messages)
+				backingCapacity := cap(queue.messages)
+				queue.mu.Unlock()
+				if queuedCount != 2 || queuedCount > tt.maxCount {
+					t.Fatalf("iteration %d queued count = %d, want 2 and <= %d", sequence, queuedCount, tt.maxCount)
+				}
+				if queuedBytes != 16 || queuedBytes > tt.maxBytes {
+					t.Fatalf("iteration %d queued bytes = %d, want 16 and <= %d", sequence, queuedBytes, tt.maxBytes)
+				}
+				if backingLength > tt.maxCount || backingCapacity > tt.maxCount {
+					t.Fatalf("iteration %d backing storage len/cap = %d/%d, want both <= %d", sequence, backingLength, backingCapacity, tt.maxCount)
+				}
 			}
 		})
 	}
