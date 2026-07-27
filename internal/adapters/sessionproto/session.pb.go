@@ -1510,9 +1510,9 @@ func (x *RemoveMonitor) GetMonitorId() uint64 {
 
 type OutputFingerprint struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Make          string                 `protobuf:"bytes,1,opt,name=make,proto3" json:"make,omitempty"`
-	Model         string                 `protobuf:"bytes,2,opt,name=model,proto3" json:"model,omitempty"`
-	Serial        string                 `protobuf:"bytes,3,opt,name=serial,proto3" json:"serial,omitempty"`
+	Make          []byte                 `protobuf:"bytes,1,opt,name=make,proto3" json:"make,omitempty"`
+	Model         []byte                 `protobuf:"bytes,2,opt,name=model,proto3" json:"model,omitempty"`
+	Serial        []byte                 `protobuf:"bytes,3,opt,name=serial,proto3" json:"serial,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1547,31 +1547,31 @@ func (*OutputFingerprint) Descriptor() ([]byte, []int) {
 	return file_internal_adapters_sessionproto_session_proto_rawDescGZIP(), []int{13}
 }
 
-func (x *OutputFingerprint) GetMake() string {
+func (x *OutputFingerprint) GetMake() []byte {
 	if x != nil {
 		return x.Make
 	}
-	return ""
+	return nil
 }
 
-func (x *OutputFingerprint) GetModel() string {
+func (x *OutputFingerprint) GetModel() []byte {
 	if x != nil {
 		return x.Model
 	}
-	return ""
+	return nil
 }
 
-func (x *OutputFingerprint) GetSerial() string {
+func (x *OutputFingerprint) GetSerial() []byte {
 	if x != nil {
 		return x.Serial
 	}
-	return ""
+	return nil
 }
 
 type OutputBindingHint struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Fingerprint   *OutputFingerprint     `protobuf:"bytes,1,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
-	Connector     string                 `protobuf:"bytes,2,opt,name=connector,proto3" json:"connector,omitempty"`
+	Connector     []byte                 `protobuf:"bytes,2,opt,name=connector,proto3" json:"connector,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1613,11 +1613,11 @@ func (x *OutputBindingHint) GetFingerprint() *OutputFingerprint {
 	return nil
 }
 
-func (x *OutputBindingHint) GetConnector() string {
+func (x *OutputBindingHint) GetConnector() []byte {
 	if x != nil {
 		return x.Connector
 	}
-	return ""
+	return nil
 }
 
 type SetOutputBindingHint struct {
@@ -3399,12 +3399,12 @@ const file_internal_adapters_sessionproto_session_proto_rawDesc = "" +
 	"\n" +
 	"monitor_id\x18\x01 \x01(\x04R\tmonitorId\"U\n" +
 	"\x11OutputFingerprint\x12\x12\n" +
-	"\x04make\x18\x01 \x01(\tR\x04make\x12\x14\n" +
-	"\x05model\x18\x02 \x01(\tR\x05model\x12\x16\n" +
-	"\x06serial\x18\x03 \x01(\tR\x06serial\"{\n" +
+	"\x04make\x18\x01 \x01(\fR\x04make\x12\x14\n" +
+	"\x05model\x18\x02 \x01(\fR\x05model\x12\x16\n" +
+	"\x06serial\x18\x03 \x01(\fR\x06serial\"{\n" +
 	"\x11OutputBindingHint\x12H\n" +
 	"\vfingerprint\x18\x01 \x01(\v2&.nefertty.session.v1.OutputFingerprintR\vfingerprint\x12\x1c\n" +
-	"\tconnector\x18\x02 \x01(\tR\tconnector\"q\n" +
+	"\tconnector\x18\x02 \x01(\fR\tconnector\"q\n" +
 	"\x14SetOutputBindingHint\x12\x1d\n" +
 	"\n" +
 	"monitor_id\x18\x01 \x01(\x04R\tmonitorId\x12:\n" +

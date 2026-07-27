@@ -125,14 +125,14 @@ message RemoveScreen { uint64 screen_id = 1; }
 message RemoveMonitor { uint64 monitor_id = 1; }
 
 message OutputFingerprint {
-  string make = 1;
-  string model = 2;
-  string serial = 3;
+  bytes make = 1;
+  bytes model = 2;
+  bytes serial = 3;
 }
 
 message OutputBindingHint {
   OutputFingerprint fingerprint = 1;
-  string connector = 2;
+  bytes connector = 2;
 }
 
 message SetOutputBindingHint {

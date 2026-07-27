@@ -84,6 +84,44 @@ func openDatabaseAt(dirFD int, exclusive bool, flags int, _ os.FileMode) (*os.Fi
 	return os.NewFile(uintptr(fd), "session.db"), nil
 }
 
+type pathIdentity struct {
+	device uint64
+	inode  uint64
+}
+
+func identityFromStat(stat *unix.Stat_t) pathIdentity {
+	return pathIdentity{device: uint64(stat.Dev), inode: stat.Ino}
+}
+
+func openPathDescriptorAt(dirFD int, name string) (int, pathIdentity, error) {
+	fd, err := unix.Openat(dirFD, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, pathIdentity{}, err
+	}
+	var stat unix.Stat_t
+	if err = unix.Fstat(fd, &stat); err != nil {
+		return -1, pathIdentity{}, closeUnixFD(fd, err)
+	}
+	return fd, identityFromStat(&stat), nil
+}
+
+func unlinkPathAtIfSame(dirFD int, name string, owned pathIdentity) (bool, error) {
+	var current unix.Stat_t
+	if err := unix.Fstatat(dirFD, name, &current, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return false, nil
+		}
+		return false, err
+	}
+	if identityFromStat(&current) != owned {
+		return false, nil
+	}
+	if err := unix.Unlinkat(dirFD, name, 0); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func closeUnixFD(fd int, cause error) error {
 	if closeErr := unix.Close(fd); closeErr != nil {
 		return errors.Join(cause, closeErr)

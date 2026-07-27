@@ -1,0 +1,164 @@
+package adapters
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/bnema/nefertty/internal/adapters/sessionproto"
+	"github.com/bnema/nefertty/internal/ports"
+)
+
+func TestSessionConnectionValidatesHandshake(t *testing.T) {
+	tests := []struct {
+		name     string
+		hello    *sessionproto.Hello
+		wantCaps []sessionproto.Capability
+		wantErr  ports.RuntimeErrorCode
+	}{
+		{
+			name: "exact version negotiates known capabilities",
+			hello: &sessionproto.Hello{
+				ProtocolMajor: protocolMajor,
+				ProtocolMinor: protocolMinor,
+				ClientNonce:   []byte("client"),
+				Capabilities: []sessionproto.Capability{
+					sessionproto.Capability_SESSION_COMMANDS,
+					sessionproto.Capability_PTY_IO,
+					sessionproto.Capability_RAW_REPLAY,
+					sessionproto.Capability_RUNTIME_ERRORS,
+				},
+			},
+			wantCaps: serverCapabilities(),
+		},
+		{
+			name: "future minor negotiates intersection",
+			hello: &sessionproto.Hello{
+				ProtocolMajor: protocolMajor,
+				ProtocolMinor: protocolMinor + 1,
+				ClientNonce:   []byte("client"),
+				Capabilities:  []sessionproto.Capability{sessionproto.Capability_PTY_IO},
+			},
+			wantCaps: []sessionproto.Capability{sessionproto.Capability_PTY_IO},
+		},
+		{
+			name: "wrong major is rejected",
+			hello: &sessionproto.Hello{
+				ProtocolMajor: protocolMajor + 1,
+				ClientNonce:   []byte("client"),
+			},
+			wantErr: ports.ProtocolViolation,
+		},
+		{
+			name: "empty nonce is rejected",
+			hello: &sessionproto.Hello{
+				ProtocolMajor: protocolMajor,
+			},
+			wantErr: ports.ProtocolViolation,
+		},
+		{
+			name: "reserved capability is rejected",
+			hello: &sessionproto.Hello{
+				ProtocolMajor: protocolMajor,
+				ClientNonce:   []byte("client"),
+				Capabilities:  []sessionproto.Capability{sessionproto.Capability_TERMINAL_SNAPSHOT},
+			},
+			wantErr: ports.ProtocolViolation,
+		},
+		{
+			name: "duplicate capability is rejected",
+			hello: &sessionproto.Hello{
+				ProtocolMajor: protocolMajor,
+				ClientNonce:   []byte("client"),
+				Capabilities: []sessionproto.Capability{
+					sessionproto.Capability_PTY_IO,
+					sessionproto.Capability_PTY_IO,
+				},
+			},
+			wantErr: ports.ProtocolViolation,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := validateHello(tt.hello)
+			if ports.RuntimeCodeOf(err) != tt.wantErr {
+				t.Fatalf("validateHello() error code = %v, want %v (err=%v)", ports.RuntimeCodeOf(err), tt.wantErr, err)
+			}
+			if len(got) != len(tt.wantCaps) {
+				t.Fatalf("capabilities = %v, want %v", got, tt.wantCaps)
+			}
+			for index := range got {
+				if got[index] != tt.wantCaps[index] {
+					t.Fatalf("capabilities = %v, want %v", got, tt.wantCaps)
+				}
+			}
+		})
+	}
+}
+
+func TestLiveQueueAdmitsBatchesAtomically(t *testing.T) {
+	tests := []struct {
+		name      string
+		maxCount  int
+		maxBytes  int
+		first     [][]byte
+		second    [][]byte
+		wantErr   ports.RuntimeErrorCode
+		wantFirst string
+	}{
+		{
+			name:      "batch under both limits is ordered",
+			maxCount:  3,
+			maxBytes:  6,
+			first:     [][]byte{[]byte("a"), []byte("bb")},
+			second:    [][]byte{[]byte("ccc")},
+			wantFirst: "a",
+		},
+		{
+			name:      "message overflow rejects whole batch",
+			maxCount:  2,
+			maxBytes:  10,
+			first:     [][]byte{[]byte("a")},
+			second:    [][]byte{[]byte("b"), []byte("c")},
+			wantErr:   ports.ClientBusy,
+			wantFirst: "a",
+		},
+		{
+			name:      "payload overflow rejects whole batch",
+			maxCount:  4,
+			maxBytes:  3,
+			first:     [][]byte{[]byte("a")},
+			second:    [][]byte{[]byte("bb"), []byte("c")},
+			wantErr:   ports.ClientBusy,
+			wantFirst: "a",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			queue := newLiveQueue(tt.maxCount, tt.maxBytes)
+			if err := queue.PushBatch(tt.first); err != nil {
+				t.Fatalf("PushBatch(first) error = %v", err)
+			}
+			err := queue.PushBatch(tt.second)
+			if ports.RuntimeCodeOf(err) != tt.wantErr {
+				t.Fatalf("PushBatch(second) code = %v, want %v (err=%v)", ports.RuntimeCodeOf(err), tt.wantErr, err)
+			}
+			message, err := queue.Pop(context.Background())
+			if err != nil {
+				t.Fatalf("Pop() error = %v", err)
+			}
+			if string(message) != tt.wantFirst {
+				t.Fatalf("Pop() = %q, want %q", message, tt.wantFirst)
+			}
+			if tt.wantErr != 0 {
+				queue.Close(nil)
+				_, err = queue.Pop(context.Background())
+				if !errors.Is(err, errLiveQueueClosed) {
+					t.Fatalf("rejected batch was partially admitted: %v", err)
+				}
+			}
+		})
+	}
+}

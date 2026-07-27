@@ -1,0 +1,164 @@
+package adapters
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/bnema/nefertty/internal/adapters/sessionproto"
+	"github.com/bnema/nefertty/internal/ports"
+)
+
+const (
+	protocolMajor          = 1
+	protocolMinor          = 0
+	maxHandshakeNonceBytes = 64
+	maxHandshakeCaps       = 16
+)
+
+var (
+	errInvalidHello    = errors.New("invalid protocol hello")
+	errLiveQueueClosed = errors.New("live protocol queue closed")
+	errLiveQueueFull   = errors.New("live protocol queue limit exceeded")
+)
+
+func serverCapabilities() []sessionproto.Capability {
+	return []sessionproto.Capability{
+		sessionproto.Capability_SESSION_COMMANDS,
+		sessionproto.Capability_PTY_IO,
+		sessionproto.Capability_RAW_REPLAY,
+		sessionproto.Capability_RUNTIME_ERRORS,
+	}
+}
+
+func validateHello(hello *sessionproto.Hello) ([]sessionproto.Capability, error) {
+	if hello == nil || hello.ProtocolMajor != protocolMajor || len(hello.ClientNonce) == 0 ||
+		len(hello.ClientNonce) > maxHandshakeNonceBytes || len(hello.Capabilities) > maxHandshakeCaps {
+		return nil, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidHello)
+	}
+	known := make(map[sessionproto.Capability]struct{}, len(serverCapabilities()))
+	for _, capability := range serverCapabilities() {
+		known[capability] = struct{}{}
+	}
+	requested := make(map[sessionproto.Capability]struct{}, len(hello.Capabilities))
+	negotiated := make([]sessionproto.Capability, 0, len(hello.Capabilities))
+	for _, capability := range hello.Capabilities {
+		if _, exists := known[capability]; !exists {
+			return nil, ports.NewRuntimeError(ports.ProtocolViolation, fmt.Errorf("%w: capability", errInvalidHello))
+		}
+		if _, duplicate := requested[capability]; duplicate {
+			return nil, ports.NewRuntimeError(ports.ProtocolViolation, fmt.Errorf("%w: duplicate capability", errInvalidHello))
+		}
+		requested[capability] = struct{}{}
+	}
+	for _, capability := range serverCapabilities() {
+		if _, exists := requested[capability]; exists {
+			negotiated = append(negotiated, capability)
+		}
+	}
+	return negotiated, nil
+}
+
+func hasCapability(capabilities []sessionproto.Capability, wanted sessionproto.Capability) bool {
+	for _, capability := range capabilities {
+		if capability == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+type liveQueue struct {
+	mu          sync.Mutex
+	messages    [][]byte
+	bytes       int
+	maxMessages int
+	maxBytes    int
+	closed      bool
+	closeErr    error
+	changed     chan struct{}
+}
+
+func newLiveQueue(maxMessages, maxBytes int) *liveQueue {
+	return &liveQueue{
+		maxMessages: maxMessages,
+		maxBytes:    maxBytes,
+		changed:     make(chan struct{}, 1),
+	}
+}
+
+func (q *liveQueue) PushBatch(messages [][]byte) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return q.closedError()
+	}
+	batchBytes := 0
+	for _, message := range messages {
+		if len(message) == 0 || batchBytes > q.maxBytes-len(message) {
+			return ports.NewRuntimeError(ports.ClientBusy, errLiveQueueFull)
+		}
+		batchBytes += len(message)
+	}
+	if len(messages) > q.maxMessages-len(q.messages) || batchBytes > q.maxBytes-q.bytes {
+		return ports.NewRuntimeError(ports.ClientBusy, errLiveQueueFull)
+	}
+	for _, message := range messages {
+		q.messages = append(q.messages, append([]byte(nil), message...))
+	}
+	q.bytes += batchBytes
+	q.notify()
+	return nil
+}
+
+func (q *liveQueue) Pop(ctx context.Context) ([]byte, error) {
+	for {
+		q.mu.Lock()
+		if len(q.messages) != 0 {
+			message := q.messages[0]
+			copy(q.messages, q.messages[1:])
+			q.messages[len(q.messages)-1] = nil
+			q.messages = q.messages[:len(q.messages)-1]
+			q.bytes -= len(message)
+			q.mu.Unlock()
+			return message, nil
+		}
+		if q.closed {
+			err := q.closedError()
+			q.mu.Unlock()
+			return nil, err
+		}
+		changed := q.changed
+		q.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+		}
+	}
+}
+
+func (q *liveQueue) Close(cause error) {
+	q.mu.Lock()
+	if !q.closed {
+		q.closed = true
+		q.closeErr = cause
+		q.notify()
+	}
+	q.mu.Unlock()
+}
+
+func (q *liveQueue) closedError() error {
+	if q.closeErr != nil {
+		return errors.Join(errLiveQueueClosed, q.closeErr)
+	}
+	return errLiveQueueClosed
+}
+
+func (q *liveQueue) notify() {
+	select {
+	case q.changed <- struct{}{}:
+	default:
+	}
+}
