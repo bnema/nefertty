@@ -29,6 +29,11 @@ type protocolResponse struct {
 	err      error
 }
 
+type pendingProtocolResponse struct {
+	responses  chan protocolResponse
+	capability sessionproto.Capability
+}
+
 type clientReplayLimits struct {
 	ptyBytes    uint64
 	globalBytes uint64
@@ -83,7 +88,7 @@ type ProtocolClient struct {
 	served  bool
 	closed  bool
 	nextID  uint64
-	pending map[uint64]chan protocolResponse
+	pending map[uint64]pendingProtocolResponse
 
 	projectionMu sync.RWMutex
 	snapshot     *domain.Snapshot
@@ -124,7 +129,7 @@ func DialProtocolClient(ctx context.Context, clock ports.Clock) (*ProtocolClient
 		clock:          clock,
 		conn:           conn,
 		reader:         sessionproto.NewReader(conn),
-		pending:        make(map[uint64]chan protocolResponse),
+		pending:        make(map[uint64]pendingProtocolResponse),
 		statuses:       make(map[domain.ObjectID]ports.PTYStatus),
 		replays:        newClientReplayProjection(replayLimits),
 		replayLimits:   replayLimits,
@@ -296,17 +301,44 @@ func isResponseEnvelope(envelope *sessionproto.ServerEnvelope) bool {
 	return envelope.GetCommandResult() != nil || envelope.GetError() != nil || envelope.GetPong() != nil
 }
 
+func validateResponseCapability(envelope *sessionproto.ServerEnvelope, capabilities []sessionproto.Capability, requestCapability sessionproto.Capability) error {
+	if envelope == nil {
+		return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+	}
+	switch envelope.Body.(type) {
+	case *sessionproto.ServerEnvelope_CommandResult:
+		if (requestCapability != sessionproto.Capability_SESSION_COMMANDS && requestCapability != sessionproto.Capability_PTY_IO) ||
+			!hasCapability(capabilities, requestCapability) {
+			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+		}
+	case *sessionproto.ServerEnvelope_Error:
+		if !hasCapability(capabilities, sessionproto.Capability_RUNTIME_ERRORS) {
+			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+		}
+	case *sessionproto.ServerEnvelope_Pong:
+		if requestCapability != sessionproto.Capability_CAPABILITY_UNSPECIFIED {
+			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+		}
+	default:
+		return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+	}
+	return nil
+}
+
 func (c *ProtocolClient) deliverResponse(envelope *sessionproto.ServerEnvelope) error {
 	c.mu.Lock()
 	pending, exists := c.pending[envelope.ResponseTo]
-	if exists {
-		delete(c.pending, envelope.ResponseTo)
-	}
-	c.mu.Unlock()
 	if !exists {
+		c.mu.Unlock()
 		return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 	}
-	pending <- protocolResponse{envelope: envelope}
+	if err := validateResponseCapability(envelope, c.capabilities, pending.capability); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	delete(c.pending, envelope.ResponseTo)
+	c.mu.Unlock()
+	pending.responses <- protocolResponse{envelope: envelope}
 	return nil
 }
 
@@ -317,10 +349,16 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 	c.projectionMu.Lock()
 	defer c.projectionMu.Unlock()
 	if c.synced {
-		if envelope.EventSequence == 0 || envelope.EventSequence < c.lastSequence {
-			return ports.NewRuntimeError(ports.ProtocolViolation, errProtocolSequence)
+		if c.assembler != nil {
+			if envelope.EventSequence != c.lastSequence || !isSnapshotContinuation(envelope) {
+				return ports.NewRuntimeError(ports.ProtocolViolation, errProtocolSequence)
+			}
+		} else {
+			if envelope.EventSequence == 0 || envelope.EventSequence <= c.lastSequence {
+				return ports.NewRuntimeError(ports.ProtocolViolation, errProtocolSequence)
+			}
+			c.lastSequence = envelope.EventSequence
 		}
-		c.lastSequence = envelope.EventSequence
 	} else if envelope.EventSequence != 0 {
 		return ports.NewRuntimeError(ports.ProtocolViolation, errProtocolSequence)
 	}
@@ -359,6 +397,9 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 			c.baselinePhase = baselineStatuses
 		}
 	case *sessionproto.ServerEnvelope_PtyStatus:
+		if !hasCapability(c.capabilities, sessionproto.Capability_PTY_IO) {
+			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+		}
 		status, err := statusFromProto(body.PtyStatus)
 		if err != nil {
 			return err
@@ -399,7 +440,11 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 		c.baselinePhase = baselineReplays
 		c.lastBaselineReplayID = ptyID
 	case *sessionproto.ServerEnvelope_PtyOutput:
-		if body.PtyOutput == nil || body.PtyOutput.PtyId == 0 || len(body.PtyOutput.Data) == 0 || len(body.PtyOutput.Data) > ports.MaxPTYChunkBytes {
+		requiredCapability := sessionproto.Capability_PTY_IO
+		if c.currentReplay != nil {
+			requiredCapability = sessionproto.Capability_RAW_REPLAY
+		}
+		if !hasCapability(c.capabilities, requiredCapability) || body.PtyOutput == nil || body.PtyOutput.PtyId == 0 || len(body.PtyOutput.Data) == 0 || len(body.PtyOutput.Data) > ports.MaxPTYChunkBytes {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
 		if c.currentReplay != nil {
@@ -417,7 +462,7 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 		}
 		return c.replays.Append(body.PtyOutput)
 	case *sessionproto.ServerEnvelope_ReplayEnd:
-		if c.synced || c.baselinePhase != baselineReplays || c.currentReplay == nil || body.ReplayEnd == nil || domain.ObjectID(body.ReplayEnd.PtyId) != c.currentReplay.PTYID || replayObservedNext(*c.currentReplay) != c.currentReplay.NextOffset {
+		if !hasCapability(c.capabilities, sessionproto.Capability_RAW_REPLAY) || c.synced || c.baselinePhase != baselineReplays || c.currentReplay == nil || body.ReplayEnd == nil || domain.ObjectID(body.ReplayEnd.PtyId) != c.currentReplay.PTYID || replayObservedNext(*c.currentReplay) != c.currentReplay.NextOffset {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
 		replay := *c.currentReplay
@@ -442,12 +487,12 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 		c.baselinePhase = baselineComplete
 		c.syncOnce.Do(func() { close(c.syncComplete) })
 	case *sessionproto.ServerEnvelope_PtyExited:
-		if !c.synced || body.PtyExited == nil || body.PtyExited.PtyId == 0 || body.PtyExited.LeafId == 0 {
+		if !hasCapability(c.capabilities, sessionproto.Capability_PTY_IO) || !c.synced || body.PtyExited == nil || body.PtyExited.PtyId == 0 || body.PtyExited.LeafId == 0 {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
 		delete(c.statuses, domain.ObjectID(body.PtyExited.PtyId))
 	case *sessionproto.ServerEnvelope_RuntimeState:
-		if !c.synced {
+		if !hasCapability(c.capabilities, sessionproto.Capability_RUNTIME_ERRORS) || !c.synced {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
 		state, err := runtimeStateFromProto(body.RuntimeState)
@@ -459,6 +504,18 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 		return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 	}
 	return nil
+}
+
+func isSnapshotContinuation(envelope *sessionproto.ServerEnvelope) bool {
+	if envelope == nil {
+		return false
+	}
+	switch envelope.Body.(type) {
+	case *sessionproto.ServerEnvelope_SnapshotChunk, *sessionproto.ServerEnvelope_SnapshotEnd:
+		return true
+	default:
+		return false
+	}
 }
 
 func statusFromProto(status *sessionproto.PTYStatus) (ports.PTYStatus, error) {
@@ -685,11 +742,17 @@ func (c *ProtocolClient) request(ctx context.Context, envelope *sessionproto.Cli
 	c.nextID++
 	requestID := c.nextID
 	pending := make(chan protocolResponse, 1)
-	c.pending[requestID] = pending
+	capability, err := clientRequestCapability(envelope)
+	if err != nil {
+		c.mu.Unlock()
+		c.writeMu.Unlock()
+		return nil, err
+	}
+	c.pending[requestID] = pendingProtocolResponse{responses: pending, capability: capability}
 	c.mu.Unlock()
 
 	envelope.RequestId = requestID
-	err := sessionproto.Write(c.conn, envelope)
+	err = sessionproto.Write(c.conn, envelope)
 	c.writeMu.Unlock()
 	if err != nil {
 		c.removePending(requestID)
@@ -707,6 +770,22 @@ func (c *ProtocolClient) request(ctx context.Context, envelope *sessionproto.Cli
 	}
 }
 
+func clientRequestCapability(envelope *sessionproto.ClientEnvelope) (sessionproto.Capability, error) {
+	if envelope == nil {
+		return 0, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
+	}
+	switch envelope.Body.(type) {
+	case *sessionproto.ClientEnvelope_ApplyCommand:
+		return sessionproto.Capability_SESSION_COMMANDS, nil
+	case *sessionproto.ClientEnvelope_WritePty, *sessionproto.ClientEnvelope_ResizePty:
+		return sessionproto.Capability_PTY_IO, nil
+	case *sessionproto.ClientEnvelope_Ping:
+		return sessionproto.Capability_CAPABILITY_UNSPECIFIED, nil
+	default:
+		return 0, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
+	}
+}
+
 func (c *ProtocolClient) removePending(requestID uint64) {
 	c.mu.Lock()
 	delete(c.pending, requestID)
@@ -716,10 +795,10 @@ func (c *ProtocolClient) removePending(requestID uint64) {
 func (c *ProtocolClient) failPending(cause error) {
 	c.mu.Lock()
 	pending := c.pending
-	c.pending = make(map[uint64]chan protocolResponse)
+	c.pending = make(map[uint64]pendingProtocolResponse)
 	c.mu.Unlock()
 	for _, waiter := range pending {
-		waiter <- protocolResponse{err: cause}
+		waiter.responses <- protocolResponse{err: cause}
 	}
 }
 

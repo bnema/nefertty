@@ -224,7 +224,7 @@ func (s *ProtocolServer) handleConnection(parent context.Context, conn *net.Unix
 		if code == 0 {
 			code = ports.RuntimeRecoveryRequired
 		}
-		_ = writeRequestError(conn, first.RequestId, code)
+		_ = writeNegotiatedRequestError(conn, first.RequestId, code, capabilities)
 		return err
 	}
 	if subscription == nil {
@@ -295,6 +295,7 @@ func (s *ProtocolServer) handleConnection(parent context.Context, conn *net.Unix
 	}()
 	go func() {
 		defer workers.Done()
+		sequence := newLiveEventSequence(barrier)
 		for {
 			select {
 			case <-ctx.Done():
@@ -304,8 +305,12 @@ func (s *ProtocolServer) handleConnection(parent context.Context, conn *net.Unix
 					finish(errSubscriptionClosed)
 					return
 				}
-				frames, err := sessionEventFrames(event)
+				err := sequence.Accept(event.Sequence)
+				var frames []*sessionproto.ServerEnvelope
 				if err == nil {
+					frames, err = sessionEventFrames(event, capabilities)
+				}
+				if err == nil && len(frames) != 0 {
 					err = enqueueServerEnvelopes(queue, frames)
 				}
 				if err != nil {
@@ -361,6 +366,13 @@ func (s *ProtocolServer) readClientRequests(
 		}
 		response, disconnect, fatal := s.dispatchRequest(ctx, envelope, capabilities)
 		if response != nil {
+			requestCapability, err := clientRequestCapability(envelope)
+			if err != nil {
+				return err
+			}
+			if err := validateServerResponseCapability(response, capabilities, requestCapability); err != nil {
+				return err
+			}
 			response.ResponseTo = envelope.RequestId
 			if err := enqueueServerEnvelopes(queue, []*sessionproto.ServerEnvelope{response}); err != nil {
 				return err
@@ -568,6 +580,10 @@ func writeWire(writer io.Writer, data []byte) error {
 	return nil
 }
 
+func validateServerResponseCapability(envelope *sessionproto.ServerEnvelope, capabilities []sessionproto.Capability, requestCapability sessionproto.Capability) error {
+	return validateResponseCapability(envelope, capabilities, requestCapability)
+}
+
 func commandSuccess() *sessionproto.ServerEnvelope {
 	return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_CommandResult{CommandResult: &sessionproto.CommandResult{}}}
 }
@@ -586,6 +602,13 @@ func requestError(code ports.RuntimeErrorCode) *sessionproto.ServerEnvelope {
 		wireCode = sessionproto.RuntimeErrorCode_RUNTIME_INVARIANT
 	}
 	return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_Error{Error: &sessionproto.Error{Code: wireCode}}}
+}
+
+func writeNegotiatedRequestError(writer io.Writer, responseTo uint64, code ports.RuntimeErrorCode, capabilities []sessionproto.Capability) error {
+	if !hasCapability(capabilities, sessionproto.Capability_RUNTIME_ERRORS) {
+		return nil
+	}
+	return writeRequestError(writer, responseTo, code)
 }
 
 func writeRequestError(writer io.Writer, responseTo uint64, code ports.RuntimeErrorCode) error {

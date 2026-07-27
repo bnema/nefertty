@@ -3,6 +3,7 @@
 package adapters
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -247,6 +248,125 @@ func TestProtocolServerHeartbeatUsesTimeoutAndResetsOnActivity(t *testing.T) {
 			}
 			activity := make(chan struct{}, 1)
 			tt.run(t, &ProtocolServer{clock: clock}, activity)
+		})
+	}
+}
+
+func TestProtocolServerEnforcesRequestCapabilities(t *testing.T) {
+	tests := []struct {
+		name       string
+		capability sessionproto.Capability
+		envelope   *sessionproto.ClientEnvelope
+		expectCall func(*portsmocks.MockSessionService, ports.PersistedState)
+	}{
+		{
+			name: "apply command requires session commands", capability: sessionproto.Capability_SESSION_COMMANDS,
+			envelope: &sessionproto.ClientEnvelope{Body: &sessionproto.ClientEnvelope_ApplyCommand{ApplyCommand: &sessionproto.ApplyCommand{Command: &sessionproto.ApplyCommand_CreateMonitor{CreateMonitor: &sessionproto.CreateMonitor{}}}}},
+			expectCall: func(service *portsmocks.MockSessionService, state ports.PersistedState) {
+				service.EXPECT().Apply(mock.Anything, mock.Anything).Return(state, nil).Once()
+			},
+		},
+		{
+			name: "write pty requires pty io", capability: sessionproto.Capability_PTY_IO,
+			envelope: &sessionproto.ClientEnvelope{Body: &sessionproto.ClientEnvelope_WritePty{WritePty: &sessionproto.WritePTY{PtyId: 1, Data: []byte("x")}}},
+			expectCall: func(service *portsmocks.MockSessionService, _ ports.PersistedState) {
+				service.EXPECT().WritePTY(mock.Anything, domain.ObjectID(1), []byte("x")).Return(nil).Once()
+			},
+		},
+		{
+			name: "resize pty requires pty io", capability: sessionproto.Capability_PTY_IO,
+			envelope: &sessionproto.ClientEnvelope{Body: &sessionproto.ClientEnvelope_ResizePty{ResizePty: &sessionproto.ResizePTY{PtyId: 1, Rows: 24, Cols: 80}}},
+			expectCall: func(service *portsmocks.MockSessionService, _ ports.PersistedState) {
+				service.EXPECT().ResizePTY(mock.Anything, domain.ObjectID(1), ports.PTYSize{Rows: 24, Cols: 80}).Return(nil).Once()
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state := emptyProtocolState(t, 1)
+			for _, negotiated := range []bool{false, true} {
+				caseName := "without capability"
+				var capabilities []sessionproto.Capability
+				if negotiated {
+					caseName = "with capability"
+					capabilities = []sessionproto.Capability{tt.capability}
+				}
+				t.Run(caseName, func(t *testing.T) {
+					service := portsmocks.NewMockSessionService(t)
+					if negotiated {
+						tt.expectCall(service, state)
+					}
+					server := &ProtocolServer{service: service}
+					response, _, fatal := server.dispatchRequest(context.Background(), tt.envelope, capabilities)
+					if gotAccepted := fatal == nil; gotAccepted != negotiated {
+						t.Fatalf("accepted = %v, want %v (response=%#v fatal=%v)", gotAccepted, negotiated, response, fatal)
+					}
+					if negotiated && response == nil {
+						t.Fatal("accepted request returned no correlated response")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestProtocolServerWritesNegotiatedRuntimeErrorsOnly(t *testing.T) {
+	tests := []struct {
+		name         string
+		capabilities []sessionproto.Capability
+		wantError    bool
+	}{
+		{name: "omits error without runtime errors"},
+		{name: "writes error with runtime errors", capabilities: []sessionproto.Capability{sessionproto.Capability_RUNTIME_ERRORS}, wantError: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var wire bytes.Buffer
+			if err := writeNegotiatedRequestError(&wire, 7, ports.PTYUnavailable, tt.capabilities); err != nil {
+				t.Fatalf("writeNegotiatedRequestError() error = %v", err)
+			}
+			if !tt.wantError {
+				if wire.Len() != 0 {
+					t.Fatalf("unnegotiated error wrote %d bytes", wire.Len())
+				}
+				return
+			}
+			envelope := &sessionproto.ServerEnvelope{}
+			if err := sessionproto.NewReader(&wire).Read(envelope); err != nil {
+				t.Fatalf("read error envelope: %v", err)
+			}
+			if envelope.ResponseTo != 7 || envelope.GetError() == nil {
+				t.Fatalf("error envelope = %#v", envelope)
+			}
+		})
+	}
+}
+
+func TestProtocolServerRejectsUnnegotiatedResponseClasses(t *testing.T) {
+	tests := []struct {
+		name              string
+		capabilities      []sessionproto.Capability
+		requestCapability sessionproto.Capability
+		response          *sessionproto.ServerEnvelope
+		wantError         bool
+	}{
+		{name: "session result requires session commands", requestCapability: sessionproto.Capability_SESSION_COMMANDS, response: commandSuccess(), wantError: true},
+		{name: "session result accepts session commands", capabilities: []sessionproto.Capability{sessionproto.Capability_SESSION_COMMANDS}, requestCapability: sessionproto.Capability_SESSION_COMMANDS, response: commandSuccess()},
+		{name: "pty result requires pty io", requestCapability: sessionproto.Capability_PTY_IO, response: commandSuccess(), wantError: true},
+		{name: "pty result accepts pty io", capabilities: []sessionproto.Capability{sessionproto.Capability_PTY_IO}, requestCapability: sessionproto.Capability_PTY_IO, response: commandSuccess()},
+		{name: "runtime error requires runtime errors", requestCapability: sessionproto.Capability_PTY_IO, response: requestError(ports.PTYUnavailable), wantError: true},
+		{name: "runtime error accepts runtime errors", capabilities: []sessionproto.Capability{sessionproto.Capability_RUNTIME_ERRORS}, requestCapability: sessionproto.Capability_PTY_IO, response: requestError(ports.PTYUnavailable)},
+		{name: "pong remains core", response: &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_Pong{Pong: &sessionproto.Pong{Nonce: []byte("x")}}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateServerResponseCapability(tt.response, tt.capabilities, tt.requestCapability)
+			if got := err != nil; got != tt.wantError {
+				t.Fatalf("validateServerResponseCapability() error = %v, wantError %v", err, tt.wantError)
+			}
 		})
 	}
 }

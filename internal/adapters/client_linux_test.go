@@ -306,6 +306,170 @@ func TestProtocolClientEnforcesCanonicalBaselineTranscript(t *testing.T) {
 	}
 }
 
+func TestProtocolClientRejectsUnnegotiatedResponseClasses(t *testing.T) {
+	tests := []struct {
+		name              string
+		capabilities      []sessionproto.Capability
+		requestCapability sessionproto.Capability
+		envelope          *sessionproto.ServerEnvelope
+		wantError         bool
+	}{
+		{name: "session command result requires session commands", requestCapability: sessionproto.Capability_SESSION_COMMANDS, envelope: &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_CommandResult{CommandResult: &sessionproto.CommandResult{}}}, wantError: true},
+		{name: "session command result accepts session commands", capabilities: []sessionproto.Capability{sessionproto.Capability_SESSION_COMMANDS}, requestCapability: sessionproto.Capability_SESSION_COMMANDS, envelope: &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_CommandResult{CommandResult: &sessionproto.CommandResult{}}}},
+		{name: "pty result requires pty io", requestCapability: sessionproto.Capability_PTY_IO, envelope: &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_CommandResult{CommandResult: &sessionproto.CommandResult{}}}, wantError: true},
+		{name: "pty result accepts pty io", capabilities: []sessionproto.Capability{sessionproto.Capability_PTY_IO}, requestCapability: sessionproto.Capability_PTY_IO, envelope: &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_CommandResult{CommandResult: &sessionproto.CommandResult{}}}},
+		{name: "error requires runtime errors", requestCapability: sessionproto.Capability_SESSION_COMMANDS, envelope: requestError(ports.PTYUnavailable), wantError: true},
+		{name: "error accepts runtime errors", capabilities: []sessionproto.Capability{sessionproto.Capability_RUNTIME_ERRORS}, requestCapability: sessionproto.Capability_SESSION_COMMANDS, envelope: requestError(ports.PTYUnavailable)},
+		{name: "pong remains core", envelope: &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_Pong{Pong: &sessionproto.Pong{Nonce: []byte("x")}}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			responses := make(chan protocolResponse, 1)
+			client := &ProtocolClient{
+				capabilities: tt.capabilities,
+				pending: map[uint64]pendingProtocolResponse{
+					7: {responses: responses, capability: tt.requestCapability},
+				},
+			}
+			tt.envelope.ResponseTo = 7
+			err := client.deliverResponse(tt.envelope)
+			if got := err != nil; got != tt.wantError {
+				t.Fatalf("deliverResponse() error = %v, wantError %v", err, tt.wantError)
+			}
+			if err != nil && ports.RuntimeCodeOf(err) != ports.ProtocolViolation {
+				t.Fatalf("error code = %v, want %v", ports.RuntimeCodeOf(err), ports.ProtocolViolation)
+			}
+			if !tt.wantError {
+				select {
+				case response := <-responses:
+					if response.envelope != tt.envelope {
+						t.Fatalf("delivered envelope = %#v, want %#v", response.envelope, tt.envelope)
+					}
+				default:
+					t.Fatal("accepted response was not delivered")
+				}
+			}
+		})
+	}
+}
+
+func TestProtocolClientRejectsUnnegotiatedProjectionClasses(t *testing.T) {
+	tests := []struct {
+		name         string
+		capabilities []sessionproto.Capability
+		prepare      func(*testing.T, *ProtocolClient)
+		envelope     func(*testing.T) *sessionproto.ServerEnvelope
+		wantError    bool
+	}{
+		{
+			name:    "snapshot remains a core class",
+			prepare: func(_ *testing.T, client *ProtocolClient) { client.synced = true; client.lastSequence = 1 },
+			envelope: func(t *testing.T) *sessionproto.ServerEnvelope {
+				frames := baselineSnapshotFrames(t)
+				frames[0].EventSequence = 2
+				return frames[0]
+			},
+		},
+		{name: "pty status requires pty io", prepare: prepareSyncedProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope {
+			frame := statusEnvelope(1)
+			frame.EventSequence = 2
+			return frame
+		}, wantError: true},
+		{name: "pty status accepts pty io", capabilities: []sessionproto.Capability{sessionproto.Capability_PTY_IO}, prepare: prepareSyncedProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope {
+			frame := statusEnvelope(1)
+			frame.EventSequence = 2
+			return frame
+		}},
+		{name: "live pty output requires pty io", prepare: prepareSyncedProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return outputEnvelope(1, 0, []byte("x"), 2) }, wantError: true},
+		{name: "live pty output accepts pty io", capabilities: []sessionproto.Capability{sessionproto.Capability_PTY_IO}, prepare: prepareSyncedProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return outputEnvelope(1, 0, []byte("x"), 2) }},
+		{name: "pty exit requires pty io", prepare: prepareSyncedProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return exitedEnvelope(2) }, wantError: true},
+		{name: "pty exit accepts pty io", capabilities: []sessionproto.Capability{sessionproto.Capability_PTY_IO}, prepare: prepareSyncedProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return exitedEnvelope(2) }},
+		{name: "runtime state requires runtime errors", prepare: prepareSyncedProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return runtimeEnvelope(2) }, wantError: true},
+		{name: "runtime state accepts runtime errors", capabilities: []sessionproto.Capability{sessionproto.Capability_RUNTIME_ERRORS}, prepare: prepareSyncedProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return runtimeEnvelope(2) }},
+		{name: "replay begin requires raw replay", prepare: prepareReplayProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return replayBeginEnvelope(1, 0, 1) }, wantError: true},
+		{name: "replay begin accepts raw replay", capabilities: []sessionproto.Capability{sessionproto.Capability_RAW_REPLAY}, prepare: prepareReplayProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return replayBeginEnvelope(1, 0, 1) }},
+		{name: "replay output requires raw replay", prepare: prepareActiveReplayProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return outputEnvelope(1, 0, []byte("x"), 0) }, wantError: true},
+		{name: "replay output accepts raw replay", capabilities: []sessionproto.Capability{sessionproto.Capability_RAW_REPLAY}, prepare: prepareActiveReplayProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return outputEnvelope(1, 0, []byte("x"), 0) }},
+		{name: "replay end requires raw replay", prepare: prepareEmptyActiveReplayProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return replayEndEnvelope(1) }, wantError: true},
+		{name: "replay end accepts raw replay", capabilities: []sessionproto.Capability{sessionproto.Capability_RAW_REPLAY}, prepare: prepareEmptyActiveReplayProjection, envelope: func(*testing.T) *sessionproto.ServerEnvelope { return replayEndEnvelope(1) }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newProjectionProtocolClientWithCapabilities(tt.capabilities)
+			tt.prepare(t, client)
+			err := client.consumeProjectionEnvelope(tt.envelope(t))
+			if got := err != nil; got != tt.wantError {
+				t.Fatalf("consumeProjectionEnvelope() error = %v, wantError %v", err, tt.wantError)
+			}
+			if err != nil && ports.RuntimeCodeOf(err) != ports.ProtocolViolation {
+				t.Fatalf("error code = %v, want %v", ports.RuntimeCodeOf(err), ports.ProtocolViolation)
+			}
+		})
+	}
+}
+
+func TestProtocolClientScopesRepeatedLiveSequenceToSnapshotFrames(t *testing.T) {
+	tests := []struct {
+		name      string
+		frames    func(*testing.T) []*sessionproto.ServerEnvelope
+		wantError bool
+	}{
+		{name: "distinct output events advance", frames: func(*testing.T) []*sessionproto.ServerEnvelope {
+			return []*sessionproto.ServerEnvelope{outputEnvelope(1, 0, []byte("a"), 2), outputEnvelope(1, 1, []byte("b"), 3)}
+		}},
+		{name: "repeated output event sequence is rejected", frames: func(*testing.T) []*sessionproto.ServerEnvelope {
+			return []*sessionproto.ServerEnvelope{outputEnvelope(1, 0, []byte("a"), 2), outputEnvelope(1, 1, []byte("b"), 2)}
+		}, wantError: true},
+		{name: "repeated status event sequence is rejected", frames: func(*testing.T) []*sessionproto.ServerEnvelope {
+			first, second := statusEnvelope(1), statusEnvelope(1)
+			first.EventSequence, second.EventSequence = 2, 2
+			return []*sessionproto.ServerEnvelope{first, second}
+		}, wantError: true},
+		{name: "repeated runtime event sequence is rejected", frames: func(*testing.T) []*sessionproto.ServerEnvelope {
+			return []*sessionproto.ServerEnvelope{runtimeEnvelope(2), runtimeEnvelope(2)}
+		}, wantError: true},
+		{name: "snapshot frame group shares one sequence", frames: liveSnapshotFrames},
+		{name: "distinct output cannot reuse completed snapshot sequence", frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+			frames := liveSnapshotFrames(t)
+			return append(frames, outputEnvelope(1, 0, []byte("x"), 2))
+		}, wantError: true},
+		{name: "output cannot interleave snapshot frame group", frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+			frames := liveSnapshotFrames(t)
+			return []*sessionproto.ServerEnvelope{frames[0], outputEnvelope(1, 0, []byte("x"), 3)}
+		}, wantError: true},
+		{name: "snapshot chunk cannot advance within frame group", frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+			frames := liveSnapshotFrames(t)
+			frames[1].EventSequence = 3
+			return frames[:2]
+		}, wantError: true},
+		{name: "next snapshot must advance after completed group", frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+			first, second := liveSnapshotFrames(t), liveSnapshotFrames(t)
+			return append(first, second[0])
+		}, wantError: true},
+		{name: "sequence regression is rejected", frames: func(*testing.T) []*sessionproto.ServerEnvelope {
+			return []*sessionproto.ServerEnvelope{outputEnvelope(1, 0, []byte("a"), 3), outputEnvelope(1, 1, []byte("b"), 2)}
+		}, wantError: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newProjectionProtocolClientWithCapabilities([]sessionproto.Capability{sessionproto.Capability_PTY_IO, sessionproto.Capability_RUNTIME_ERRORS})
+			prepareSyncedProjection(t, client)
+			var gotErr error
+			for _, frame := range tt.frames(t) {
+				if gotErr = client.consumeProjectionEnvelope(frame); gotErr != nil {
+					break
+				}
+			}
+			if got := gotErr != nil; got != tt.wantError {
+				t.Fatalf("consumeProjectionEnvelope() error = %v, wantError %v", gotErr, tt.wantError)
+			}
+		})
+	}
+}
+
 func TestProtocolClientBoundsReplayProjection(t *testing.T) {
 	tests := []struct {
 		name string
@@ -412,6 +576,12 @@ func newProjectionProtocolClient() *ProtocolClient {
 	return newProjectionProtocolClientWithLimits(defaultClientReplayLimits())
 }
 
+func newProjectionProtocolClientWithCapabilities(capabilities []sessionproto.Capability) *ProtocolClient {
+	client := newProjectionProtocolClientWithLimits(defaultClientReplayLimits())
+	client.capabilities = append([]sessionproto.Capability(nil), capabilities...)
+	return client
+}
+
 func newProjectionProtocolClientWithLimits(limits clientReplayLimits) *ProtocolClient {
 	return &ProtocolClient{
 		capabilities:   serverCapabilities(),
@@ -422,6 +592,53 @@ func newProjectionProtocolClientWithLimits(limits clientReplayLimits) *ProtocolC
 		replayLimits:   limits,
 		syncComplete:   make(chan struct{}),
 	}
+}
+
+func prepareSyncedProjection(_ *testing.T, client *ProtocolClient) {
+	client.synced = true
+	client.lastSequence = 1
+	client.snapshot = emptySnapshotForProjection()
+}
+
+func prepareReplayProjection(_ *testing.T, client *ProtocolClient) {
+	client.baselinePhase = baselineStatuses
+	client.stagedSnapshot = emptySnapshotForProjection()
+}
+
+func prepareActiveReplayProjection(_ *testing.T, client *ProtocolClient) {
+	client.baselinePhase = baselineReplays
+	client.stagedSnapshot = emptySnapshotForProjection()
+	client.currentReplay = &ports.PTYReplay{PTYID: 1, FirstOffset: 0, NextOffset: 1}
+}
+
+func prepareEmptyActiveReplayProjection(_ *testing.T, client *ProtocolClient) {
+	client.baselinePhase = baselineReplays
+	client.stagedSnapshot = emptySnapshotForProjection()
+	client.currentReplay = &ports.PTYReplay{PTYID: 1}
+}
+
+func emptySnapshotForProjection() *domain.Snapshot {
+	snapshot, err := domain.NewSnapshot(1, nil)
+	if err != nil {
+		panic(err)
+	}
+	return snapshot
+}
+
+func liveSnapshotFrames(t *testing.T) []*sessionproto.ServerEnvelope {
+	frames := baselineSnapshotFrames(t)
+	for _, frame := range frames {
+		frame.EventSequence = 2
+	}
+	return frames
+}
+
+func exitedEnvelope(sequence uint64) *sessionproto.ServerEnvelope {
+	return &sessionproto.ServerEnvelope{EventSequence: sequence, Body: &sessionproto.ServerEnvelope_PtyExited{PtyExited: &sessionproto.PTYExited{LeafId: 1, PtyId: 1}}}
+}
+
+func runtimeEnvelope(sequence uint64) *sessionproto.ServerEnvelope {
+	return &sessionproto.ServerEnvelope{EventSequence: sequence, Body: &sessionproto.ServerEnvelope_RuntimeState{RuntimeState: &sessionproto.RuntimeState{State: sessionproto.RuntimeStateValue_RUNTIME_READY}}}
 }
 
 func baselineSnapshotFrames(t *testing.T) []*sessionproto.ServerEnvelope {

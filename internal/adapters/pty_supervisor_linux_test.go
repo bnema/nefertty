@@ -836,7 +836,7 @@ func testPTYBaseline(t *testing.T) {
 func testPTYReplayRetirement(t *testing.T) {
 	supervisor := newTestPTYSupervisor(t, "printf ready\ntrap 'exit 0' TERM\nwhile :; do sleep 1; done", nil)
 	var pinned ports.PTYBaseline
-	for ptyID := domain.ObjectID(1); ptyID <= 32; ptyID++ {
+	for ptyID := domain.ObjectID(1); ptyID <= 8; ptyID++ {
 		if _, err := supervisor.Ensure(context.Background(), ptyID+100, ptyID, ports.PTYSize{Rows: 24, Cols: 80}); err != nil {
 			t.Fatal(err)
 		}

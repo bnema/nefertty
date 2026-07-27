@@ -35,25 +35,27 @@ func writeSessionBaseline(
 		}
 	}
 
-	statuses := baseline.Statuses()
-	sort.Slice(statuses, func(first, second int) bool { return statuses[first].PTYID < statuses[second].PTYID })
-	var previousStatusPTYID uint64
-	for _, status := range statuses {
-		if !status.LeafID.Valid() || !status.PTYID.Valid() || !status.Size.Valid() || status.PID <= 0 || status.PGID <= 0 ||
-			uint64(status.PTYID) == previousStatusPTYID {
-			return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
-		}
-		previousStatusPTYID = uint64(status.PTYID)
-		envelope := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_PtyStatus{PtyStatus: &sessionproto.PTYStatus{
-			LeafId: uint64(status.LeafID),
-			PtyId:  uint64(status.PTYID),
-			Pid:    int64(status.PID),
-			Pgid:   int64(status.PGID),
-			Rows:   uint32(status.Size.Rows),
-			Cols:   uint32(status.Size.Cols),
-		}}}
-		if err := writeProtocolEnvelope(ctx, writer, envelope); err != nil {
-			return err
+	if hasCapability(capabilities, sessionproto.Capability_PTY_IO) {
+		statuses := baseline.Statuses()
+		sort.Slice(statuses, func(first, second int) bool { return statuses[first].PTYID < statuses[second].PTYID })
+		var previousStatusPTYID uint64
+		for _, status := range statuses {
+			if !status.LeafID.Valid() || !status.PTYID.Valid() || !status.Size.Valid() || status.PID <= 0 || status.PGID <= 0 ||
+				uint64(status.PTYID) == previousStatusPTYID {
+				return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
+			}
+			previousStatusPTYID = uint64(status.PTYID)
+			envelope := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_PtyStatus{PtyStatus: &sessionproto.PTYStatus{
+				LeafId: uint64(status.LeafID),
+				PtyId:  uint64(status.PTYID),
+				Pid:    int64(status.PID),
+				Pgid:   int64(status.PGID),
+				Rows:   uint32(status.Size.Rows),
+				Cols:   uint32(status.Size.Cols),
+			}}}
+			if err := writeProtocolEnvelope(ctx, writer, envelope); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -117,7 +119,21 @@ func writeProtocolEnvelope(ctx context.Context, writer io.Writer, envelope *sess
 	return sessionproto.Write(writer, envelope)
 }
 
-func sessionEventFrames(event ports.SessionEvent) ([]*sessionproto.ServerEnvelope, error) {
+type liveEventSequence struct{ last uint64 }
+
+func newLiveEventSequence(barrier uint64) *liveEventSequence {
+	return &liveEventSequence{last: barrier}
+}
+
+func (s *liveEventSequence) Accept(sequence uint64) error {
+	if s == nil || sequence == 0 || sequence <= s.last {
+		return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
+	}
+	s.last = sequence
+	return nil
+}
+
+func sessionEventFrames(event ports.SessionEvent, capabilities []sessionproto.Capability) ([]*sessionproto.ServerEnvelope, error) {
 	if event.Sequence == 0 {
 		return nil, ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
 	}
@@ -133,6 +149,9 @@ func sessionEventFrames(event ports.SessionEvent) ([]*sessionproto.ServerEnvelop
 			return nil, err
 		}
 	case ports.SessionEventPTYOutput:
+		if !hasCapability(capabilities, sessionproto.Capability_PTY_IO) {
+			return nil, nil
+		}
 		if !event.Output.PTYID.Valid() || len(event.Output.Data) == 0 || len(event.Output.Data) > ports.MaxPTYChunkBytes ||
 			event.Output.Offset+uint64(len(event.Output.Data)) < event.Output.Offset {
 			return nil, ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
@@ -141,6 +160,9 @@ func sessionEventFrames(event ports.SessionEvent) ([]*sessionproto.ServerEnvelop
 			PtyId: uint64(event.Output.PTYID), Offset: event.Output.Offset, Data: event.Output.Data,
 		}}}}
 	case ports.SessionEventPTYExited:
+		if !hasCapability(capabilities, sessionproto.Capability_PTY_IO) {
+			return nil, nil
+		}
 		if !event.Exit.LeafID.Valid() || !event.Exit.PTYID.Valid() {
 			return nil, ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
 		}
@@ -148,6 +170,9 @@ func sessionEventFrames(event ports.SessionEvent) ([]*sessionproto.ServerEnvelop
 			LeafId: uint64(event.Exit.LeafID), PtyId: uint64(event.Exit.PTYID), ExitCode: int64(event.Exit.ExitCode), Signaled: event.Exit.Signaled,
 		}}}}
 	case ports.SessionEventRuntimeDegraded, ports.SessionEventRuntimeReady:
+		if !hasCapability(capabilities, sessionproto.Capability_RUNTIME_ERRORS) {
+			return nil, nil
+		}
 		state, err := runtimeStateToProto(event.Runtime)
 		if err != nil {
 			return nil, err
