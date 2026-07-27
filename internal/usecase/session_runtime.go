@@ -28,6 +28,7 @@ type SessionRuntime struct {
 	done        chan struct{}
 	pumpDone    chan struct{}
 	cleanupDone chan struct{}
+	writeOwner  chan struct{}
 	ctx         context.Context
 	cancel      context.CancelFunc
 
@@ -47,10 +48,11 @@ type SessionRuntime struct {
 	subscriptions      map[uint64]*sessionSubscription
 	nextSubscriptionID uint64
 
-	errMu       sync.Mutex
-	fatalErr    error
-	terminalErr error
-	cleanupOnce sync.Once
+	errMu            sync.Mutex
+	fatalErr         error
+	terminalErr      error
+	cleanupOnce      sync.Once
+	writeCleanupOnce sync.Once
 }
 
 type retrySchedule struct {
@@ -92,6 +94,7 @@ func NewSessionRuntime(ctx context.Context, authority *SessionAuthority, pty por
 		done:          make(chan struct{}),
 		pumpDone:      make(chan struct{}),
 		cleanupDone:   make(chan struct{}),
+		writeOwner:    make(chan struct{}, 1),
 		ctx:           runtimeCtx,
 		cancel:        cancel,
 		state:         ports.RuntimeReady,
@@ -99,6 +102,7 @@ func NewSessionRuntime(ctx context.Context, authority *SessionAuthority, pty por
 		pendingSizes:  make(map[domain.ObjectID]ports.PTYSize),
 		subscriptions: make(map[uint64]*sessionSubscription),
 	}
+	r.writeOwner <- struct{}{}
 	if reconcileErr := r.reconcile(ctx, desired); reconcileErr != nil {
 		cancel()
 		return nil, composeRuntimeConstructionError(reconcileErr, pty, authority)

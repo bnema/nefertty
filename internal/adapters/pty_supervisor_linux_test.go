@@ -38,6 +38,7 @@ func TestPTYSupervisor(t *testing.T) {
 		{name: "bounds termination while reader shutdown is stalled", run: testPTYStalledReaderTermination},
 		{name: "bounds close while launcher join is stalled", run: testPTYStalledLauncherClose},
 		{name: "round trips full input through real PTY output", run: testPTYInputOutput},
+		{name: "retries interrupted and idle nonblocking reads", run: testPTYRetryableRead},
 		{name: "retries short writes until the complete input is written", run: testPTYShortWrite},
 		{name: "interrupts blocked and queued writes on cancellation", run: testPTYBlockedWriteCancellation},
 		{name: "applies initial live and pending resize", run: testPTYResize},
@@ -769,6 +770,128 @@ func testPTYInputOutput(t *testing.T) {
 	defer baseline.Release()
 	if strings.Contains(string(replayData(baseline.Replays()[0])), "Xello") {
 		t.Fatal("published output mutation changed replay storage")
+	}
+}
+
+func testPTYRetryableRead(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "publishes later output once after EAGAIN and EINTR", run: func(t *testing.T) {
+			var reads atomic.Int32
+			var waits atomic.Int32
+			supervisor := newTestPTYSupervisor(t, "printf 'later\\n'\ntrap 'exit 0' TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
+				config.readFile = func(file *os.File, data []byte) (int, error) {
+					switch reads.Add(1) {
+					case 1:
+						return 0, syscall.EAGAIN
+					case 2:
+						return 0, syscall.EINTR
+					default:
+						return file.Read(data)
+					}
+				}
+				config.waitCommand = func(command *exec.Cmd) error {
+					waits.Add(1)
+					return command.Wait()
+				}
+			})
+			if _, err := supervisor.Ensure(context.Background(), 1, 2, ports.PTYSize{Rows: 24, Cols: 80}); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			event, err := supervisor.NextEvent(ctx)
+			if err != nil {
+				t.Fatalf("NextEvent after retryable reads: %v", err)
+			}
+			if event.Kind != ports.PTYEventOutput || event.Output.PTYID != 2 || event.Output.Offset != 0 || !strings.Contains(string(event.Output.Data), "later") {
+				t.Fatalf("event after retryable reads = %#v, want first later output", event)
+			}
+			if reads.Load() < 3 {
+				t.Fatalf("read calls = %d, want EAGAIN, EINTR, and output read", reads.Load())
+			}
+			baseline, err := supervisor.Baseline(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replays := baseline.Replays()
+			if len(replays) != 1 || replays[0].PTYID != 2 || replays[0].FirstOffset != event.Output.Offset || !strings.Contains(string(replayData(replays[0])), "later") {
+				baseline.Release()
+				t.Fatalf("replay after retryable reads = %#v, want published output", replays)
+			}
+			baseline.Release()
+			supervisor.mu.Lock()
+			process := supervisor.processes[2]
+			supervisor.mu.Unlock()
+			if process == nil {
+				t.Fatal("retryable read prematurely retired the live process")
+			}
+			probeCtx, cancelProbe := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancelProbe()
+			if duplicate, err := supervisor.NextEvent(probeCtx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("event after first output = %#v, %v; want no duplicate or fatal event", duplicate, err)
+			}
+			if err := supervisor.Terminate(ctx, 2); err != nil {
+				t.Fatal(err)
+			}
+			if waits.Load() != 1 {
+				t.Fatalf("Wait calls = %d, want 1", waits.Load())
+			}
+		}},
+		{name: "termination bounds an idle EAGAIN reader", run: func(t *testing.T) {
+			readEntered := make(chan struct{})
+			var enterOnce sync.Once
+			var waits atomic.Int32
+			supervisor := newTestPTYSupervisor(t, "trap 'exit 0' TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
+				config.readFile = func(*os.File, []byte) (int, error) {
+					enterOnce.Do(func() { close(readEntered) })
+					return 0, syscall.EAGAIN
+				}
+				config.waitCommand = func(command *exec.Cmd) error {
+					waits.Add(1)
+					return command.Wait()
+				}
+			})
+			if _, err := supervisor.Ensure(context.Background(), 1, 2, ports.PTYSize{Rows: 24, Cols: 80}); err != nil {
+				t.Fatal(err)
+			}
+			awaitTestSignal(t, readEntered, "reader did not observe idle EAGAIN")
+			supervisor.mu.Lock()
+			process := supervisor.processes[2]
+			supervisor.mu.Unlock()
+			if process == nil {
+				t.Fatal("idle EAGAIN retired the process before termination")
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			if err := supervisor.Terminate(ctx, 2); err != nil {
+				t.Fatalf("Terminate idle reader: %v", err)
+			}
+			for _, done := range []<-chan struct{}{process.readerDone, process.done} {
+				select {
+				case <-done:
+				case <-ctx.Done():
+					t.Fatalf("idle reader lifecycle remained active: %v", ctx.Err())
+				}
+			}
+			if _, err := process.master.Stat(); !errors.Is(err, os.ErrClosed) {
+				t.Fatalf("master Stat after idle reader termination = %v, want closed", err)
+			}
+			if waits.Load() != 1 {
+				t.Fatalf("Wait calls = %d, want 1", waits.Load())
+			}
+			event, err := supervisor.NextEvent(ctx)
+			if err != nil || event.Kind != ports.PTYEventExit {
+				t.Fatalf("event after idle reader termination = %#v, %v; want normal exit", event, err)
+			}
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) { test.run(t) })
 	}
 }
 

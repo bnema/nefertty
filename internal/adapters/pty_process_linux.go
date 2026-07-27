@@ -17,14 +17,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const ptyReadPollMillis = 100
+
 type ptyProcess struct {
-	leafID domain.ObjectID
-	ptyID  domain.ObjectID
-	cmd    *exec.Cmd
-	master *os.File
-	pid    int
-	pgid   int
-	size   ports.PTYSize
+	leafID   domain.ObjectID
+	ptyID    domain.ObjectID
+	cmd      *exec.Cmd
+	master   *os.File
+	masterFD int
+	pid      int
+	pgid     int
+	size     ports.PTYSize
 
 	resizeMu        sync.Mutex
 	lifecycleMu     sync.Mutex
@@ -55,7 +58,7 @@ func newPTYProcess(
 	waitCommand func(*exec.Cmd) error,
 ) *ptyProcess {
 	return &ptyProcess{
-		leafID: leafID, ptyID: ptyID, cmd: launched.cmd, master: launched.master,
+		leafID: leafID, ptyID: ptyID, cmd: launched.cmd, master: launched.master, masterFD: int(launched.master.Fd()),
 		pid: launched.pid, pgid: launched.pgid, size: size,
 		workers: 2, writeRequests: make(chan ptyWriteRequest), writerStop: make(chan struct{}),
 		writerDone: make(chan struct{}), done: make(chan struct{}), readerDone: make(chan struct{}),
@@ -195,14 +198,49 @@ func (s *PTYSupervisor) readProcess(process *ptyProcess) {
 		if n > 0 && !s.publishProcessOutput(process, buffer[:n]) {
 			return
 		}
-		if err == nil {
+		if err == nil || errors.Is(err, syscall.EINTR) {
 			continue
+		}
+		if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EWOULDBLOCK) {
+			err = waitPTYReadable(process.masterFD, process.writerStop)
+			if err == nil {
+				continue
+			}
 		}
 		if !errors.Is(err, io.EOF) && !errors.Is(err, syscall.EIO) && !errors.Is(err, os.ErrClosed) {
 			s.events.fail(ports.NewRuntimeError(ports.PTYUnavailable, err))
 			s.stopTerminalProducer(process)
 		}
 		return
+	}
+}
+
+func waitPTYReadable(masterFD int, stop <-chan struct{}) error {
+	pollFDs := []unix.PollFd{{Fd: int32(masterFD), Events: unix.POLLIN}}
+	for {
+		select {
+		case <-stop:
+			return os.ErrClosed
+		default:
+		}
+		pollFDs[0].Revents = 0
+		ready, err := unix.Poll(pollFDs, ptyReadPollMillis)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if ready == 0 {
+			continue
+		}
+		events := pollFDs[0].Revents
+		if events&(unix.POLLIN|unix.POLLPRI) != 0 {
+			return nil
+		}
+		if events&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+			return os.ErrClosed
+		}
 	}
 }
 

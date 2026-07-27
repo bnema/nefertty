@@ -57,9 +57,22 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 	c.projectionMu.Lock()
 	defer c.projectionMu.Unlock()
 	if err := c.validateProjectionSequence(envelope); err != nil {
+		c.releaseSnapshotAssembler()
 		return err
 	}
-	return c.consumeProjectionBody(envelope)
+	if err := c.consumeProjectionBody(envelope); err != nil {
+		c.releaseSnapshotAssembler()
+		return err
+	}
+	return nil
+}
+
+func (c *ProtocolClient) releaseSnapshotAssembler() {
+	if c.assembler == nil {
+		return
+	}
+	c.assembler.release()
+	c.assembler = nil
 }
 
 func (c *ProtocolClient) validateProjectionSequence(envelope *sessionproto.ServerEnvelope) error {

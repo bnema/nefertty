@@ -60,11 +60,14 @@ func (s *ProtocolServer) performHandshake(conn *net.UnixConn, releaseHandshake f
 		_ = writeRequestError(conn, first.RequestId, ports.ProtocolViolation)
 		return protocolHandshake{}, err
 	}
-	if err := conn.SetDeadline(noDeadline()); err != nil {
-		return protocolHandshake{}, err
-	}
 	releaseHandshake()
 	generation, admitted := s.claimClient(conn)
+	if admitted {
+		if err := conn.SetDeadline(noDeadline()); err != nil {
+			s.releaseClient(conn, generation)
+			return protocolHandshake{}, err
+		}
+	}
 	return protocolHandshake{
 		reader:       reader,
 		requestID:    first.RequestId,

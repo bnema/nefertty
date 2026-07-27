@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -19,7 +20,8 @@ func TestSessionRuntimeIO(t *testing.T) {
 	}{
 		{name: "write owns the caller buffer before admission", check: func(t *testing.T) {
 			store, authority := runtimeAuthority(t, emptyPersistedState(t))
-			store.EXPECT().Head().Return(nil, false, nil).Once()
+			startupComplete := make(chan struct{})
+			store.EXPECT().Head().Run(func() { close(startupComplete) }).Return(nil, false, nil).Once()
 			store.EXPECT().Close().Return(nil).Once()
 			pty := portsmocks.NewMockPTYRuntime(t)
 			blockPTYEvents(pty)
@@ -42,6 +44,7 @@ func TestSessionRuntimeIO(t *testing.T) {
 				t.Fatal(err)
 			}
 			cleanupSessionRuntime(t, runtime)
+			waitForRuntimeStartup(t, runtime, startupComplete)
 			input := []byte("hello")
 			result := make(chan error, 1)
 			ctx := runtimeTestContext(t)
@@ -54,6 +57,108 @@ func TestSessionRuntimeIO(t *testing.T) {
 			}
 			if err := runtime.Close(runtimeTestContext(t)); err != nil {
 				t.Fatal(err)
+			}
+		}},
+		{name: "blocked write does not stall coordinator and keeps its response", check: func(t *testing.T) {
+			store, authority := runtimeAuthority(t, emptyPersistedState(t))
+			startupComplete := make(chan struct{})
+			store.EXPECT().Head().Run(func() { close(startupComplete) }).Return(nil, false, nil).Once()
+			store.EXPECT().Close().Return(nil).Once()
+			pty := portsmocks.NewMockPTYRuntime(t)
+			blockPTYEvents(pty)
+			writeStarted := make(chan struct{})
+			releaseWrite := make(chan struct{})
+			defer func() {
+				select {
+				case <-releaseWrite:
+				default:
+					close(releaseWrite)
+				}
+			}()
+			writeErr := ports.NewRuntimeError(ports.PTYUnavailable, errors.New("write unavailable"))
+			pty.EXPECT().Write(mock.Anything, domain.ObjectID(20), []byte("hello")).
+				RunAndReturn(func(context.Context, domain.ObjectID, []byte) error {
+					close(writeStarted)
+					if err := waitForSignal(releaseWrite); err != nil {
+						return err
+					}
+					return writeErr
+				}).Once()
+			pty.EXPECT().Close(mock.Anything).Return(nil).Once()
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cleanupSessionRuntime(t, runtime)
+			waitForRuntimeStartup(t, runtime, startupComplete)
+
+			writeResult := make(chan error, 1)
+			writeCtx := runtimeTestContext(t)
+			go func() { writeResult <- runtime.WritePTY(writeCtx, 20, []byte("hello")) }()
+			waitForTestSignal(t, writeStarted, "blocked PTY write")
+
+			currentCtx, cancelCurrent := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancelCurrent()
+			if _, err := runtime.Current(currentCtx); err != nil {
+				t.Fatalf("Current while write blocked: %v", err)
+			}
+
+			close(releaseWrite)
+			if err := receiveTestResult(t, writeResult, "blocked PTY write result"); err != writeErr {
+				t.Fatalf("WritePTY err=%v want=%v", err, writeErr)
+			}
+			select {
+			case duplicate := <-writeResult:
+				t.Fatalf("WritePTY returned a duplicate response: %v", duplicate)
+			default:
+			}
+			if err := runtime.Close(runtimeTestContext(t)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "shutdown cancels a pending write before cleanup", check: func(t *testing.T) {
+			store, authority := runtimeAuthority(t, emptyPersistedState(t))
+			startupComplete := make(chan struct{})
+			store.EXPECT().Head().Run(func() { close(startupComplete) }).Return(nil, false, nil).Once()
+			store.EXPECT().Close().Return(nil).Once()
+			pty := portsmocks.NewMockPTYRuntime(t)
+			blockPTYEvents(pty)
+			writeStarted := make(chan struct{})
+			writeFinished := make(chan struct{})
+			pty.EXPECT().Write(mock.Anything, domain.ObjectID(20), []byte("hello")).
+				RunAndReturn(func(ctx context.Context, _ domain.ObjectID, _ []byte) error {
+					close(writeStarted)
+					<-ctx.Done()
+					close(writeFinished)
+					return ctx.Err()
+				}).Once()
+			pty.EXPECT().Close(mock.Anything).Run(func(context.Context) {
+				select {
+				case <-writeFinished:
+				default:
+					t.Error("PTY cleanup raced the pending write")
+				}
+			}).Return(nil).Once()
+			runtime, err := NewSessionRuntime(runtimeTestContext(t), authority, pty, portsmocks.NewMockClock(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cleanupSessionRuntime(t, runtime)
+			waitForRuntimeStartup(t, runtime, startupComplete)
+
+			writeCtx, cancelWrite := context.WithCancel(context.Background())
+			defer cancelWrite()
+			writeResult := make(chan error, 1)
+			go func() { writeResult <- runtime.WritePTY(writeCtx, 20, []byte("hello")) }()
+			waitForTestSignal(t, writeStarted, "pending PTY write")
+
+			closeCtx, cancelClose := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancelClose()
+			if err := runtime.Close(closeCtx); err != nil {
+				t.Fatalf("Close with pending write: %v", err)
+			}
+			if err := receiveTestResult(t, writeResult, "canceled PTY write result"); !errors.Is(err, context.Canceled) {
+				t.Fatalf("WritePTY err=%v want context cancellation", err)
 			}
 		}},
 		{name: "resize of canonical pending pty is remembered for retry", check: func(t *testing.T) {

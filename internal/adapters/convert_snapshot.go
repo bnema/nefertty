@@ -351,31 +351,35 @@ func newSnapshotAssembler(begin *sessionproto.SnapshotBegin) (*snapshotAssembler
 	assembler := &snapshotAssembler{
 		revision: begin.Revision,
 		total:    begin.TotalBytes,
-		data:     make([]byte, 0, int(begin.TotalBytes)),
 	}
 	copy(assembler.digest[:], begin.Sha256)
 	return assembler, nil
 }
 
 func (a *snapshotAssembler) Add(chunk *sessionproto.SnapshotChunk) error {
-	if a == nil || a.finished || chunk == nil || len(chunk.Data) == 0 {
+	if a == nil {
 		return snapshotProtocolError(errSnapshotOrder)
 	}
-	if chunk.Offset != uint64(len(a.data)) {
-		return snapshotProtocolError(errSnapshotOrder)
+	if a.finished || chunk == nil || len(chunk.Data) == 0 {
+		return a.fail(errSnapshotOrder)
 	}
-	if uint64(len(chunk.Data)) > a.total-uint64(len(a.data)) {
-		return snapshotProtocolError(errSnapshotOrder)
+	received := uint64(len(a.data))
+	if chunk.Offset != received || received > a.total || uint64(len(chunk.Data)) > a.total-received {
+		return a.fail(errSnapshotOrder)
 	}
 	a.data = append(a.data, chunk.Data...)
 	return nil
 }
 
 func (a *snapshotAssembler) Finish(end *sessionproto.SnapshotEnd) (*domain.Snapshot, error) {
-	if a == nil || a.finished || end == nil {
+	if a == nil {
 		return nil, snapshotProtocolError(errSnapshotOrder)
 	}
+	if a.finished || end == nil {
+		return nil, a.fail(errSnapshotOrder)
+	}
 	a.finished = true
+	defer a.release()
 	if uint64(len(a.data)) != a.total {
 		return nil, snapshotProtocolError(errSnapshotIncomplete)
 	}
@@ -394,6 +398,16 @@ func (a *snapshotAssembler) Finish(end *sessionproto.SnapshotEnd) (*domain.Snaps
 		return nil, snapshotProtocolError(errInvalidProtocolSnapshot)
 	}
 	return snapshotFromProto(wire)
+}
+
+func (a *snapshotAssembler) fail(cause error) error {
+	a.finished = true
+	a.release()
+	return snapshotProtocolError(cause)
+}
+
+func (a *snapshotAssembler) release() {
+	a.data = nil
 }
 
 func snapshotFromFrames(frames []*sessionproto.ServerEnvelope) (*domain.Snapshot, error) {

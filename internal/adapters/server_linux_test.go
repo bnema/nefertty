@@ -202,6 +202,63 @@ func TestProtocolServerJoinsSubscriptionCloseErrors(t *testing.T) {
 	}
 }
 
+func TestProtocolServerBoundsBusyHandshakeWrites(t *testing.T) {
+	tests := []struct {
+		name             string
+		handshakeTimeout time.Duration
+	}{
+		{name: "blocked Busy write expires and releases handshake slot", handshakeTimeout: 30 * time.Millisecond},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			socket, serverConn, clientConn := realSessionSocketPair(t)
+			t.Cleanup(func() { _ = socket.Close() })
+			t.Cleanup(func() { _ = serverConn.Close() })
+			t.Cleanup(func() { _ = clientConn.Close() })
+			if err := serverConn.SetWriteBuffer(1024); err != nil {
+				t.Fatalf("set server write buffer: %v", err)
+			}
+			writeRawHello(t, clientConn, 1)
+			if err := serverConn.SetWriteDeadline(time.Now().Add(tt.handshakeTimeout)); err != nil {
+				t.Fatalf("set saturation deadline: %v", err)
+			}
+			for {
+				if _, err := serverConn.Write(make([]byte, ports.MaxFrameBytes)); err != nil {
+					break
+				}
+			}
+
+			server := &ProtocolServer{
+				handshakeTime: tt.handshakeTimeout,
+				active:        &activeProtocolClient{generation: 1, conn: clientConn},
+			}
+			released := make(chan struct{})
+			result := make(chan error, 1)
+			go func() {
+				result <- server.handleConnection(context.Background(), serverConn, func() { close(released) })
+			}()
+
+			select {
+			case <-released:
+			case <-time.After(3 * tt.handshakeTimeout):
+				t.Fatal("Busy handshake did not release its admission slot")
+			}
+			select {
+			case err := <-result:
+				if err == nil {
+					t.Fatal("blocked Busy write unexpectedly succeeded")
+				}
+				if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
+					t.Fatalf("blocked Busy write error = %v, want deadline timeout", err)
+				}
+			case <-time.After(3 * tt.handshakeTimeout):
+				t.Fatal("blocked Busy write remained stuck past handshake deadline")
+			}
+		})
+	}
+}
+
 func TestProtocolServerBoundsIdleHandshakes(t *testing.T) {
 	tests := []struct {
 		name             string

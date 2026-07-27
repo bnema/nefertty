@@ -335,6 +335,54 @@ func TestProtocolClientEnforcesCanonicalBaselineTranscript(t *testing.T) {
 	}
 }
 
+func TestProtocolClientReleasesAbandonedSnapshotBaselines(t *testing.T) {
+	tests := []struct {
+		name        string
+		repetitions int
+		chunkBytes  int
+	}{
+		{name: "repeated malformed baselines retain no snapshot payload", repetitions: 64, chunkBytes: 64 << 10},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			abandoned := make([]*ProtocolClient, 0, tt.repetitions)
+			retainedCapacity := 0
+			for index := range tt.repetitions {
+				client := newProjectionProtocolClient()
+				begin := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_SnapshotBegin{SnapshotBegin: &sessionproto.SnapshotBegin{
+					Revision:   uint64(index + 1),
+					TotalBytes: ports.MaxSnapshotWireBytes,
+					Sha256:     make([]byte, 32),
+				}}}
+				if err := client.consumeProjectionEnvelope(begin); err != nil {
+					t.Fatalf("consume SnapshotBegin %d: %v", index, err)
+				}
+				if err := client.consumeProjectionEnvelope(&sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_SnapshotChunk{SnapshotChunk: &sessionproto.SnapshotChunk{
+					Data: make([]byte, tt.chunkBytes),
+				}}}); err != nil {
+					t.Fatalf("consume SnapshotChunk %d: %v", index, err)
+				}
+				assembler := client.assembler
+				err := client.consumeProjectionEnvelope(&sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_RuntimeState{RuntimeState: &sessionproto.RuntimeState{
+					State: sessionproto.RuntimeStateValue_RUNTIME_READY,
+				}}})
+				if ports.RuntimeCodeOf(err) != ports.ProtocolViolation {
+					t.Fatalf("malformed baseline %d code = %v, want %v (err=%v)", index, ports.RuntimeCodeOf(err), ports.ProtocolViolation, err)
+				}
+				retainedCapacity += cap(assembler.data)
+				if client.assembler != nil {
+					t.Fatalf("malformed baseline %d retained active assembler", index)
+				}
+				abandoned = append(abandoned, client)
+			}
+			if retainedCapacity != 0 {
+				t.Fatalf("%d abandoned baselines retained %d bytes of snapshot capacity", len(abandoned), retainedCapacity)
+			}
+		})
+	}
+}
+
 func TestProtocolClientRejectsUnnegotiatedResponseClasses(t *testing.T) {
 	tests := []struct {
 		name              string

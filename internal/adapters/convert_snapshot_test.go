@@ -24,6 +24,8 @@ func TestConvertSnapshot(t *testing.T) {
 		{name: "snapshot wire bound is enforced", run: testSnapshotWireBound},
 		{name: "frames fit their envelopes and reconstruct in order", run: testSnapshotFrames},
 		{name: "frame digest length and order are validated", run: testInvalidSnapshotFrames},
+		{name: "snapshot assembly grows only with received chunks", run: testSnapshotAssemblerAllocation},
+		{name: "snapshot assembly releases malformed data", run: testSnapshotAssemblerReleasesErrors},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -217,6 +219,107 @@ func testSnapshotFrames(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal("framed snapshot round trip mismatch")
+	}
+}
+
+func testSnapshotAssemblerAllocation(t *testing.T) {
+	tests := []struct {
+		name       string
+		totalBytes uint64
+		chunkBytes int
+	}{
+		{name: "maximum declaration starts empty", totalBytes: ports.MaxSnapshotWireBytes},
+		{name: "maximum declaration grows by a small received chunk", totalBytes: ports.MaxSnapshotWireBytes, chunkBytes: 1024},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assembler, err := newSnapshotAssembler(&sessionproto.SnapshotBegin{
+				Revision:   1,
+				TotalBytes: tt.totalBytes,
+				Sha256:     make([]byte, 32),
+			})
+			if err != nil {
+				t.Fatalf("newSnapshotAssembler() error = %v", err)
+			}
+			if capacity := cap(assembler.data); capacity != 0 {
+				t.Fatalf("initial assembler capacity = %d, want 0 for declared total %d", capacity, tt.totalBytes)
+			}
+			if tt.chunkBytes == 0 {
+				return
+			}
+			if err := assembler.Add(&sessionproto.SnapshotChunk{Data: make([]byte, tt.chunkBytes)}); err != nil {
+				t.Fatalf("Add() error = %v", err)
+			}
+			if len(assembler.data) != tt.chunkBytes || cap(assembler.data) >= int(tt.totalBytes) {
+				t.Fatalf("assembler len/cap = %d/%d after %d received bytes; declared total = %d", len(assembler.data), cap(assembler.data), tt.chunkBytes, tt.totalBytes)
+			}
+		})
+	}
+}
+
+func testSnapshotAssemblerReleasesErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(*snapshotAssembler) error
+	}{
+		{
+			name: "out of order chunk",
+			run: func(assembler *snapshotAssembler) error {
+				if err := assembler.Add(&sessionproto.SnapshotChunk{Offset: 0, Data: []byte("a")}); err != nil {
+					return err
+				}
+				return assembler.Add(&sessionproto.SnapshotChunk{Offset: 2, Data: []byte("b")})
+			},
+		},
+		{
+			name: "chunk exceeds remaining total",
+			run: func(assembler *snapshotAssembler) error {
+				if err := assembler.Add(&sessionproto.SnapshotChunk{Offset: 0, Data: []byte("a")}); err != nil {
+					return err
+				}
+				return assembler.Add(&sessionproto.SnapshotChunk{Offset: 1, Data: []byte("bc")})
+			},
+		},
+		{
+			name: "incomplete end",
+			run: func(assembler *snapshotAssembler) error {
+				if err := assembler.Add(&sessionproto.SnapshotChunk{Offset: 0, Data: []byte("a")}); err != nil {
+					return err
+				}
+				_, err := assembler.Finish(&sessionproto.SnapshotEnd{})
+				return err
+			},
+		},
+		{
+			name: "digest mismatch",
+			run: func(assembler *snapshotAssembler) error {
+				if err := assembler.Add(&sessionproto.SnapshotChunk{Offset: 0, Data: []byte("ab")}); err != nil {
+					return err
+				}
+				_, err := assembler.Finish(&sessionproto.SnapshotEnd{})
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assembler, err := newSnapshotAssembler(&sessionproto.SnapshotBegin{
+				Revision:   1,
+				TotalBytes: 2,
+				Sha256:     make([]byte, 32),
+			})
+			if err != nil {
+				t.Fatalf("newSnapshotAssembler() error = %v", err)
+			}
+			if err := tt.run(assembler); ports.RuntimeCodeOf(err) != ports.ProtocolViolation {
+				t.Fatalf("assembly error code = %v, want %v (err=%v)", ports.RuntimeCodeOf(err), ports.ProtocolViolation, err)
+			}
+			if assembler.data != nil {
+				t.Fatalf("malformed assembler retained %d bytes with capacity %d", len(assembler.data), cap(assembler.data))
+			}
+		})
 	}
 }
 

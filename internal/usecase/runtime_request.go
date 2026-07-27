@@ -14,7 +14,7 @@ const (
 	runtimeCurrent runtimeRequestKind = iota + 1
 	runtimeState
 	runtimeApply
-	runtimeWrite
+	runtimeWriteFailed
 	runtimeResize
 	runtimeSubscribe
 	runtimeUnsubscribe
@@ -22,14 +22,14 @@ const (
 )
 
 type runtimeRequest struct {
-	kind       runtimeRequestKind
-	ctx        context.Context
-	command    domain.VersionedCommand
-	ptyID      domain.ObjectID
-	data       []byte
-	size       ports.PTYSize
-	subscriber uint64
-	response   chan runtimeResponse
+	kind         runtimeRequestKind
+	ctx          context.Context
+	command      domain.VersionedCommand
+	ptyID        domain.ObjectID
+	size         ports.PTYSize
+	subscriber   uint64
+	operationErr error
+	response     chan runtimeResponse
 }
 
 type runtimeResponse struct {
@@ -56,9 +56,45 @@ func (r *SessionRuntime) Apply(ctx context.Context, command domain.VersionedComm
 }
 
 func (r *SessionRuntime) WritePTY(ctx context.Context, ptyID domain.ObjectID, data []byte) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	owned := append([]byte(nil), data...)
-	_, err := r.call(ctx, runtimeRequest{kind: runtimeWrite, ptyID: ptyID, data: owned})
+	select {
+	case <-r.writeOwner:
+	case <-r.done:
+		return r.closedError()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { r.writeOwner <- struct{}{} }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-r.done:
+		return r.closedError()
+	default:
+	}
+
+	operationCtx, cancel := context.WithCancel(ctx)
+	stopRuntimeCancel := context.AfterFunc(r.ctx, cancel)
+	defer func() {
+		stopRuntimeCancel()
+		cancel()
+	}()
+	if r.ctx.Err() != nil {
+		return r.closedError()
+	}
+	err := r.pty.Write(operationCtx, ptyID, owned)
+	if isFatalRuntimeError(err) {
+		r.reportFatalWrite(err)
+	}
 	return err
+}
+
+func (r *SessionRuntime) reportFatalWrite(err error) {
+	_, _ = r.call(context.Background(), runtimeRequest{kind: runtimeWriteFailed, operationErr: err})
 }
 
 func (r *SessionRuntime) ResizePTY(ctx context.Context, ptyID domain.ObjectID, size ports.PTYSize) error {
@@ -91,7 +127,7 @@ func (r *SessionRuntime) Close(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	r.beginCleanup()
+	r.beginCleanupAfterWrites()
 	select {
 	case <-r.cleanupDone:
 		return r.getTerminalErr()
@@ -136,6 +172,16 @@ func (r *SessionRuntime) call(ctx context.Context, request runtimeRequest) (runt
 	}
 }
 
+func (r *SessionRuntime) beginCleanupAfterWrites() {
+	r.writeCleanupOnce.Do(func() {
+		go func() {
+			<-r.writeOwner
+			r.beginCleanup()
+			r.writeOwner <- struct{}{}
+		}()
+	})
+}
+
 func (r *SessionRuntime) closeAbandonedResponse(response runtimeResponse) error {
 	if response.subscription == nil {
 		return nil
@@ -155,9 +201,8 @@ func (r *SessionRuntime) handleRequest(request runtimeRequest) bool {
 		return r.completeRequest(request, runtimeResponse{runtimeState: r.state})
 	case runtimeApply:
 		return r.handleApplyRequest(request)
-	case runtimeWrite:
-		err := r.pty.Write(request.ctx, request.ptyID, request.data)
-		return r.completeRequest(request, runtimeResponse{err: err})
+	case runtimeWriteFailed:
+		return r.completeRequest(request, runtimeResponse{err: request.operationErr})
 	case runtimeResize:
 		return r.completeRequest(request, runtimeResponse{err: r.resizePTY(request.ctx, request.ptyID, request.size)})
 	case runtimeSubscribe:
