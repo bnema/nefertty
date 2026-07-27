@@ -1,4 +1,16 @@
 package app
 
-// RunCompositor runs the compositor process. P01 has no runtime behavior yet.
-func RunCompositor(_ []string) error { return nil }
+import (
+	"context"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+// RunCompositor maintains the reconnectable in-memory session projection until
+// SIGINT or SIGTERM. Rendering and input acquisition belong to later phases.
+func RunCompositor(args []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runCompositor(ctx, args, productionCompositorDependencies())
+}

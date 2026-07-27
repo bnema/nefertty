@@ -332,7 +332,10 @@ func (s *ProtocolServer) handleConnection(parent context.Context, conn *net.Unix
 	result := <-results
 	cancel()
 	queue.Close(result)
-	_ = conn.Close()
+	// Unblock server-owned reads and writes without publishing EOF to the peer.
+	// The caller closes the socket only after subscription/pin cleanup and the
+	// generation-checked active slot release have run.
+	_ = conn.SetDeadline(time.Now())
 	workers.Wait()
 	if errors.Is(result, io.EOF) || errors.Is(result, net.ErrClosed) || errors.Is(result, context.Canceled) || errors.Is(result, errLiveQueueClosed) {
 		return nil

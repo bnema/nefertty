@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"sync"
 	"syscall"
@@ -33,6 +34,46 @@ var (
 	errPTYInvalidInput     = errors.New("invalid PTY input size")
 	errPTYInvalidSize      = errors.New("invalid PTY size")
 )
+
+// PTYSupervisorOption configures process-lifecycle details for an embedded
+// session runner. Production callers use the passwd-derived defaults.
+type PTYSupervisorOption func(*supervisorConfig) error
+
+// WithPTYShell configures a deterministic shell executable. It is intended for
+// process-level integration runners that must not depend on interactive shell
+// startup files.
+func WithPTYShell(path, home string, env []string) PTYSupervisorOption {
+	return func(config *supervisorConfig) error {
+		if !filepath.IsAbs(path) || !filepath.IsAbs(home) {
+			return errors.New("PTY shell and home must be absolute")
+		}
+		shellInfo, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		homeInfo, err := os.Stat(home)
+		if err != nil {
+			return err
+		}
+		if !shellInfo.Mode().IsRegular() || shellInfo.Mode().Perm()&0o111 == 0 || !homeInfo.IsDir() {
+			return errors.New("invalid PTY shell or home")
+		}
+		shell := shellSpec{Path: path, Home: home, Args: []string{"-" + filepath.Base(path)}, Env: append([]string(nil), env...)}
+		config.resolveShell = func() (shellSpec, error) { return shell, nil }
+		return nil
+	}
+}
+
+// WithPTYTerminationGrace overrides TERM escalation for an embedded runner.
+func WithPTYTerminationGrace(duration time.Duration) PTYSupervisorOption {
+	return func(config *supervisorConfig) error {
+		if duration <= 0 {
+			return errors.New("PTY termination grace must be positive")
+		}
+		config.terminationGrace = duration
+		return nil
+	}
+}
 
 type supervisorConfig struct {
 	resolveShell     func() (shellSpec, error)
@@ -83,15 +124,24 @@ type PTYSupervisor struct {
 	closeErr  error
 }
 
-func NewPTYSupervisor() (*PTYSupervisor, error) {
-	return newPTYSupervisor(supervisorConfig{
+func NewPTYSupervisor(options ...PTYSupervisorOption) (*PTYSupervisor, error) {
+	config := supervisorConfig{
 		resolveShell: func() (shellSpec, error) {
 			return resolveShell(user.LookupUid, os.Stat, os.Geteuid(), os.Environ())
 		},
 		replayLimits:     defaultReplayLimits(),
 		eventLimit:       maxPTYEvents,
 		terminationGrace: ports.TerminationGrace,
-	}), nil
+	}
+	for _, option := range options {
+		if option == nil {
+			return nil, errors.New("nil PTY supervisor option")
+		}
+		if err := option(&config); err != nil {
+			return nil, err
+		}
+	}
+	return newPTYSupervisor(config), nil
 }
 
 func newPTYSupervisor(config supervisorConfig) *PTYSupervisor {
