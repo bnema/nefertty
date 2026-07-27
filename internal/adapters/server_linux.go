@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/bnema/nefertty/internal/adapters/sessionproto"
 	"github.com/bnema/nefertty/internal/domain"
@@ -17,7 +18,6 @@ import (
 
 var (
 	errProtocolAlreadyServed = errors.New("protocol server Serve already called")
-	errDuplicateRequestID    = errors.New("duplicate protocol request id")
 	errInvalidRequest        = errors.New("invalid protocol request")
 	errHeartbeatExpired      = errors.New("protocol heartbeat expired")
 	errSubscriptionClosed    = errors.New("session subscription closed")
@@ -26,6 +26,18 @@ var (
 type activeProtocolClient struct {
 	generation uint64
 	conn       *net.UnixConn
+}
+
+type protocolServerConfig struct {
+	handshakeTimeout time.Duration
+}
+
+// ProtocolServerOption configures bounded server connection handling.
+type ProtocolServerOption func(*protocolServerConfig)
+
+// WithProtocolHandshakeTimeout overrides the deadline for receiving Hello.
+func WithProtocolHandshakeTimeout(timeout time.Duration) ProtocolServerOption {
+	return func(config *protocolServerConfig) { config.handshakeTimeout = timeout }
 }
 
 // ProtocolServer serves one authenticated local session-protocol client.
@@ -43,6 +55,8 @@ type ProtocolServer struct {
 	connections    map[*net.UnixConn]struct{}
 	active         *activeProtocolClient
 	nextGeneration uint64
+	handshakeSlots chan struct{}
+	handshakeTime  time.Duration
 	handlers       sync.WaitGroup
 
 	stopOnce  sync.Once
@@ -50,8 +64,18 @@ type ProtocolServer struct {
 	closeErr  error
 }
 
-func NewProtocolServer(service ports.SessionService, clock ports.Clock) (*ProtocolServer, error) {
+func NewProtocolServer(service ports.SessionService, clock ports.Clock, options ...ProtocolServerOption) (*ProtocolServer, error) {
 	if service == nil || clock == nil {
+		return nil, ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidRequest)
+	}
+	config := protocolServerConfig{handshakeTimeout: ports.ProtocolHandshakeTimeout}
+	for _, option := range options {
+		if option == nil {
+			return nil, ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidRequest)
+		}
+		option(&config)
+	}
+	if config.handshakeTimeout <= 0 {
 		return nil, ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidRequest)
 	}
 	socket, err := listenSessionSocket()
@@ -59,11 +83,13 @@ func NewProtocolServer(service ports.SessionService, clock ports.Clock) (*Protoc
 		return nil, err
 	}
 	return &ProtocolServer{
-		service:     service,
-		clock:       clock,
-		socket:      socket,
-		serveDone:   make(chan struct{}),
-		connections: make(map[*net.UnixConn]struct{}),
+		service:        service,
+		clock:          clock,
+		socket:         socket,
+		serveDone:      make(chan struct{}),
+		connections:    make(map[*net.UnixConn]struct{}),
+		handshakeSlots: make(chan struct{}, ports.MaxPendingHandshakes),
+		handshakeTime:  config.handshakeTimeout,
 	}, nil
 }
 
@@ -118,9 +144,14 @@ func (s *ProtocolServer) Serve(ctx context.Context) error {
 			s.mu.Unlock()
 			return err
 		}
+		if !s.reserveHandshake() {
+			_ = conn.Close()
+			continue
+		}
 		s.mu.Lock()
 		if s.stopped {
 			s.mu.Unlock()
+			s.releaseHandshake()
 			_ = conn.Close()
 			return nil
 		}
@@ -129,7 +160,10 @@ func (s *ProtocolServer) Serve(ctx context.Context) error {
 		s.mu.Unlock()
 		go func() {
 			defer s.handlers.Done()
-			_ = s.handleConnection(ctx, conn)
+			var releaseOnce sync.Once
+			releaseHandshake := func() { releaseOnce.Do(s.releaseHandshake) }
+			defer releaseHandshake()
+			_ = s.handleConnection(ctx, conn, releaseHandshake)
 			s.mu.Lock()
 			delete(s.connections, conn)
 			s.mu.Unlock()
@@ -138,7 +172,21 @@ func (s *ProtocolServer) Serve(ctx context.Context) error {
 	}
 }
 
-func (s *ProtocolServer) handleConnection(parent context.Context, conn *net.UnixConn) error {
+func (s *ProtocolServer) reserveHandshake() bool {
+	select {
+	case s.handshakeSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *ProtocolServer) releaseHandshake() { <-s.handshakeSlots }
+
+func (s *ProtocolServer) handleConnection(parent context.Context, conn *net.UnixConn, releaseHandshake func()) error {
+	if err := conn.SetDeadline(time.Now().Add(s.handshakeTime)); err != nil {
+		return err
+	}
 	if err := validateSessionPeer(conn); err != nil {
 		return err
 	}
@@ -157,6 +205,10 @@ func (s *ProtocolServer) handleConnection(parent context.Context, conn *net.Unix
 		_ = writeRequestError(conn, first.RequestId, ports.ProtocolViolation)
 		return err
 	}
+	if err := conn.SetDeadline(noDeadline()); err != nil {
+		return err
+	}
+	releaseHandshake()
 	generation, admitted := s.claimClient(conn)
 	if !admitted {
 		return sessionproto.Write(conn, &sessionproto.ServerEnvelope{
@@ -291,19 +343,18 @@ func (s *ProtocolServer) readClientRequests(
 	helloRequestID uint64,
 	activity chan<- struct{},
 ) error {
-	seen := map[uint64]struct{}{helloRequestID: {}}
+	requestIDs, err := newRequestIDSequence(helloRequestID)
+	if err != nil {
+		return err
+	}
 	for {
 		envelope := &sessionproto.ClientEnvelope{}
 		if err := reader.Read(envelope); err != nil {
 			return err
 		}
-		if envelope.RequestId == 0 {
-			return ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
+		if err := requestIDs.Accept(envelope.RequestId); err != nil {
+			return err
 		}
-		if _, duplicate := seen[envelope.RequestId]; duplicate {
-			return ports.NewRuntimeError(ports.ProtocolViolation, errDuplicateRequestID)
-		}
-		seen[envelope.RequestId] = struct{}{}
 		select {
 		case activity <- struct{}{}:
 		default:

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bnema/nefertty/internal/adapters/sessionproto"
 	"github.com/bnema/nefertty/internal/domain"
 	"github.com/bnema/nefertty/internal/ports"
 	portsmocks "github.com/bnema/nefertty/internal/ports/mocks"
@@ -202,6 +203,271 @@ func TestProtocolClientExplicitRequestsAndProjection(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, tt.run)
 	}
+}
+
+func TestProtocolClientEnforcesCanonicalBaselineTranscript(t *testing.T) {
+	tests := []struct {
+		name      string
+		frames    func(*testing.T) []*sessionproto.ServerEnvelope
+		wantError bool
+	}{
+		{
+			name: "accepts snapshot statuses and replays in canonical order",
+			frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+				frames := baselineSnapshotFrames(t)
+				frames = append(frames,
+					statusEnvelope(1), statusEnvelope(2),
+					replayBeginEnvelope(1, 0, 0), replayEndEnvelope(1),
+					replayBeginEnvelope(2, 0, 0), replayEndEnvelope(2),
+					syncCompleteEnvelope(9),
+				)
+				return frames
+			},
+		},
+		{
+			name: "rejects skipped snapshot phase",
+			frames: func(*testing.T) []*sessionproto.ServerEnvelope {
+				return []*sessionproto.ServerEnvelope{statusEnvelope(1)}
+			},
+			wantError: true,
+		},
+		{
+			name: "rejects duplicate snapshot begin",
+			frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+				frames := baselineSnapshotFrames(t)
+				return []*sessionproto.ServerEnvelope{frames[0], frames[0]}
+			},
+			wantError: true,
+		},
+		{
+			name: "rejects snapshot phase regression",
+			frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+				frames := baselineSnapshotFrames(t)
+				return append(frames, frames[1])
+			},
+			wantError: true,
+		},
+		{
+			name: "rejects out of order status ids",
+			frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+				return append(baselineSnapshotFrames(t), statusEnvelope(2), statusEnvelope(1))
+			},
+			wantError: true,
+		},
+		{
+			name: "rejects status phase regression after replay",
+			frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+				return append(baselineSnapshotFrames(t), replayBeginEnvelope(1, 0, 0), replayEndEnvelope(1), statusEnvelope(2))
+			},
+			wantError: true,
+		},
+		{
+			name: "rejects out of order replay ids",
+			frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+				return append(baselineSnapshotFrames(t),
+					replayBeginEnvelope(2, 0, 0), replayEndEnvelope(2),
+					replayBeginEnvelope(1, 0, 0),
+				)
+			},
+			wantError: true,
+		},
+		{
+			name: "rejects sync before replay end",
+			frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+				return append(baselineSnapshotFrames(t), replayBeginEnvelope(1, 0, 0), syncCompleteEnvelope(9))
+			},
+			wantError: true,
+		},
+		{
+			name: "rejects live-only message during baseline",
+			frames: func(t *testing.T) []*sessionproto.ServerEnvelope {
+				return append(baselineSnapshotFrames(t), &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_RuntimeState{RuntimeState: &sessionproto.RuntimeState{State: sessionproto.RuntimeStateValue_RUNTIME_READY}}})
+			},
+			wantError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newProjectionProtocolClient()
+			var gotErr error
+			for _, frame := range tt.frames(t) {
+				if gotErr = client.consumeProjectionEnvelope(frame); gotErr != nil {
+					break
+				}
+			}
+			if (gotErr != nil) != tt.wantError {
+				t.Fatalf("consumeProjectionEnvelope() error = %v, wantError %v", gotErr, tt.wantError)
+			}
+			if gotErr != nil && ports.RuntimeCodeOf(gotErr) != ports.ProtocolViolation {
+				t.Fatalf("consumeProjectionEnvelope() code = %v, want %v", ports.RuntimeCodeOf(gotErr), ports.ProtocolViolation)
+			}
+		})
+	}
+}
+
+func TestProtocolClientBoundsReplayProjection(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{
+			name: "rejects baseline aggregate before appending overflowing replay",
+			run: func(t *testing.T) {
+				client := newProjectionProtocolClientWithLimits(clientReplayLimits{ptyBytes: 4, globalBytes: 6, maxPTYs: 2, maxChunks: 4})
+				frames := append(baselineSnapshotFrames(t),
+					replayBeginEnvelope(1, 0, 4), outputEnvelope(1, 0, []byte("abcd"), 0), replayEndEnvelope(1),
+					replayBeginEnvelope(2, 0, 3),
+				)
+				var err error
+				for _, frame := range frames {
+					if err = client.consumeProjectionEnvelope(frame); err != nil {
+						break
+					}
+				}
+				if ports.RuntimeCodeOf(err) != ports.ProtocolViolation {
+					t.Fatalf("baseline aggregate error code = %v, want %v (err=%v)", ports.RuntimeCodeOf(err), ports.ProtocolViolation, err)
+				}
+			},
+		},
+		{
+			name: "rejects baseline replay count before allocating another projection",
+			run: func(t *testing.T) {
+				client := newProjectionProtocolClientWithLimits(clientReplayLimits{ptyBytes: 4, globalBytes: 6, maxPTYs: 1, maxChunks: 4})
+				frames := append(baselineSnapshotFrames(t),
+					replayBeginEnvelope(1, 0, 0), replayEndEnvelope(1),
+					replayBeginEnvelope(2, 0, 0),
+				)
+				var err error
+				for _, frame := range frames {
+					if err = client.consumeProjectionEnvelope(frame); err != nil {
+						break
+					}
+				}
+				if ports.RuntimeCodeOf(err) != ports.ProtocolViolation {
+					t.Fatalf("baseline count error code = %v, want %v (err=%v)", ports.RuntimeCodeOf(err), ports.ProtocolViolation, err)
+				}
+			},
+		},
+		{
+			name: "evicts oldest immutable live chunks per pty and globally",
+			run: func(t *testing.T) {
+				client := newProjectionProtocolClientWithLimits(clientReplayLimits{ptyBytes: 5, globalBytes: 6, maxPTYs: 2, maxChunks: 4})
+				frames := append(baselineSnapshotFrames(t),
+					replayBeginEnvelope(1, 0, 3), outputEnvelope(1, 0, []byte("abc"), 0), replayEndEnvelope(1),
+					replayBeginEnvelope(2, 0, 2), outputEnvelope(2, 0, []byte("de"), 0), replayEndEnvelope(2),
+					syncCompleteEnvelope(9),
+				)
+				for _, frame := range frames {
+					if err := client.consumeProjectionEnvelope(frame); err != nil {
+						t.Fatalf("consume baseline: %v", err)
+					}
+				}
+
+				firstLive := []byte("fg")
+				if err := client.consumeProjectionEnvelope(outputEnvelope(2, 2, firstLive, 10)); err != nil {
+					t.Fatalf("consume first live output: %v", err)
+				}
+				firstLive[0] = 'X'
+				replays := client.PTYReplays()
+				if len(replays) != 2 || !replays[0].Truncated || replays[0].FirstOffset != 3 || replays[0].NextOffset != 3 || len(replays[0].Chunks) != 0 {
+					t.Fatalf("globally evicted replay = %#v", replays)
+				}
+				if got := replayProjectionData(replays[1]); got != "defg" {
+					t.Fatalf("immutable replay data = %q, want %q", got, "defg")
+				}
+
+				if err := client.consumeProjectionEnvelope(outputEnvelope(2, 4, []byte("hi"), 11)); err != nil {
+					t.Fatalf("consume second live output: %v", err)
+				}
+				replays = client.PTYReplays()
+				if !replays[1].Truncated || replays[1].FirstOffset != 2 || replays[1].NextOffset != 6 || replayProjectionData(replays[1]) != "fghi" {
+					t.Fatalf("per-pty evicted replay = %#v", replays[1])
+				}
+			},
+		},
+		{
+			name: "rejects overflowing live offset",
+			run: func(t *testing.T) {
+				client := newProjectionProtocolClientWithLimits(defaultClientReplayLimits())
+				for _, frame := range append(baselineSnapshotFrames(t), syncCompleteEnvelope(9)) {
+					if err := client.consumeProjectionEnvelope(frame); err != nil {
+						t.Fatalf("consume baseline: %v", err)
+					}
+				}
+				err := client.consumeProjectionEnvelope(outputEnvelope(3, ^uint64(0), []byte("xy"), 10))
+				if ports.RuntimeCodeOf(err) != ports.ProtocolViolation {
+					t.Fatalf("overflowing offset code = %v, want %v (err=%v)", ports.RuntimeCodeOf(err), ports.ProtocolViolation, err)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
+	}
+}
+
+func newProjectionProtocolClient() *ProtocolClient {
+	return newProjectionProtocolClientWithLimits(defaultClientReplayLimits())
+}
+
+func newProjectionProtocolClientWithLimits(limits clientReplayLimits) *ProtocolClient {
+	return &ProtocolClient{
+		capabilities:   serverCapabilities(),
+		statuses:       make(map[domain.ObjectID]ports.PTYStatus),
+		replays:        newClientReplayProjection(limits),
+		stagedStatuses: make(map[domain.ObjectID]ports.PTYStatus),
+		stagedReplays:  make(map[domain.ObjectID]ports.PTYReplay),
+		replayLimits:   limits,
+		syncComplete:   make(chan struct{}),
+	}
+}
+
+func baselineSnapshotFrames(t *testing.T) []*sessionproto.ServerEnvelope {
+	t.Helper()
+	frames, err := snapshotFrames(emptyProtocolState(t, 1).Snapshot)
+	if err != nil {
+		t.Fatalf("snapshotFrames() error = %v", err)
+	}
+	return frames
+}
+
+func statusEnvelope(ptyID uint64) *sessionproto.ServerEnvelope {
+	return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_PtyStatus{PtyStatus: &sessionproto.PTYStatus{
+		LeafId: ptyID, PtyId: ptyID, Pid: int64(ptyID), Pgid: int64(ptyID), Rows: 24, Cols: 80,
+	}}}
+}
+
+func replayBeginEnvelope(ptyID, firstOffset, nextOffset uint64) *sessionproto.ServerEnvelope {
+	return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_ReplayBegin{ReplayBegin: &sessionproto.ReplayBegin{
+		PtyId: ptyID, FirstOffset: firstOffset, NextOffset: nextOffset,
+	}}}
+}
+
+func replayEndEnvelope(ptyID uint64) *sessionproto.ServerEnvelope {
+	return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_ReplayEnd{ReplayEnd: &sessionproto.ReplayEnd{PtyId: ptyID}}}
+}
+
+func outputEnvelope(ptyID, offset uint64, data []byte, sequence uint64) *sessionproto.ServerEnvelope {
+	return &sessionproto.ServerEnvelope{
+		EventSequence: sequence,
+		Body: &sessionproto.ServerEnvelope_PtyOutput{PtyOutput: &sessionproto.PTYOutput{
+			PtyId: ptyID, Offset: offset, Data: data,
+		}},
+	}
+}
+
+func syncCompleteEnvelope(sequence uint64) *sessionproto.ServerEnvelope {
+	return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_SyncComplete{SyncComplete: &sessionproto.SyncComplete{EventSequence: sequence}}}
+}
+
+func replayProjectionData(replay ports.PTYReplay) string {
+	var data []byte
+	for _, chunk := range replay.Chunks {
+		data = append(data, chunk.Data...)
+	}
+	return string(data)
 }
 
 func dialProtocolClientUntilAdmitted(t *testing.T, clock ports.Clock) (*ProtocolClient, error) {

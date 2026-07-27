@@ -3,6 +3,7 @@
 package adapters
 
 import (
+	"container/list"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -28,6 +29,45 @@ type protocolResponse struct {
 	err      error
 }
 
+type clientReplayLimits struct {
+	ptyBytes    uint64
+	globalBytes uint64
+	maxPTYs     int
+	maxChunks   int
+}
+
+func defaultClientReplayLimits() clientReplayLimits {
+	return clientReplayLimits{
+		ptyBytes:    ports.MaxReplayPTYBytes,
+		globalBytes: ports.MaxReplayLiveBytes,
+		maxPTYs:     ports.MaxClientProjectionPTYs,
+		maxChunks:   ports.MaxClientReplayChunks,
+	}
+}
+
+type projectionChunkKey struct {
+	ptyID  domain.ObjectID
+	offset uint64
+}
+
+type clientReplayProjection struct {
+	replays  map[domain.ObjectID]ports.PTYReplay
+	global   list.List
+	elements map[projectionChunkKey]*list.Element
+	bytes    uint64
+	limits   clientReplayLimits
+}
+
+type baselinePhase uint8
+
+const (
+	baselineSnapshotBegin baselinePhase = iota
+	baselineSnapshotChunks
+	baselineStatuses
+	baselineReplays
+	baselineComplete
+)
+
 // ProtocolClient is a reconnectable projection client for the local session
 // protocol. A new Dial may replace a disconnected instance without affecting
 // the server-owned PTYs.
@@ -48,21 +88,27 @@ type ProtocolClient struct {
 	projectionMu sync.RWMutex
 	snapshot     *domain.Snapshot
 	statuses     map[domain.ObjectID]ports.PTYStatus
-	replays      map[domain.ObjectID]ports.PTYReplay
+	replays      *clientReplayProjection
+	replayLimits clientReplayLimits
 	runtimeState ports.RuntimeState
 	lastSequence uint64
 
-	stagedSnapshot *domain.Snapshot
-	stagedStatuses map[domain.ObjectID]ports.PTYStatus
-	stagedReplays  map[domain.ObjectID]ports.PTYReplay
-	assembler      *snapshotAssembler
-	currentReplay  *ports.PTYReplay
-	synced         bool
-	syncComplete   chan struct{}
-	syncOnce       sync.Once
-	closedSignal   chan struct{}
-	closeOnce      sync.Once
-	closeErr       error
+	stagedSnapshot       *domain.Snapshot
+	stagedStatuses       map[domain.ObjectID]ports.PTYStatus
+	stagedReplays        map[domain.ObjectID]ports.PTYReplay
+	stagedReplayBytes    uint64
+	stagedReplayChunks   int
+	assembler            *snapshotAssembler
+	currentReplay        *ports.PTYReplay
+	baselinePhase        baselinePhase
+	lastBaselineStatusID domain.ObjectID
+	lastBaselineReplayID domain.ObjectID
+	synced               bool
+	syncComplete         chan struct{}
+	syncOnce             sync.Once
+	closedSignal         chan struct{}
+	closeOnce            sync.Once
+	closeErr             error
 }
 
 func DialProtocolClient(ctx context.Context, clock ports.Clock) (*ProtocolClient, error) {
@@ -73,13 +119,15 @@ func DialProtocolClient(ctx context.Context, clock ports.Clock) (*ProtocolClient
 	if err != nil {
 		return nil, err
 	}
+	replayLimits := defaultClientReplayLimits()
 	client := &ProtocolClient{
 		clock:          clock,
 		conn:           conn,
 		reader:         sessionproto.NewReader(conn),
 		pending:        make(map[uint64]chan protocolResponse),
 		statuses:       make(map[domain.ObjectID]ports.PTYStatus),
-		replays:        make(map[domain.ObjectID]ports.PTYReplay),
+		replays:        newClientReplayProjection(replayLimits),
+		replayLimits:   replayLimits,
 		stagedStatuses: make(map[domain.ObjectID]ports.PTYStatus),
 		stagedReplays:  make(map[domain.ObjectID]ports.PTYReplay),
 		syncComplete:   make(chan struct{}),
@@ -279,7 +327,7 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 
 	switch body := envelope.Body.(type) {
 	case *sessionproto.ServerEnvelope_SnapshotBegin:
-		if c.assembler != nil || (!c.synced && c.stagedSnapshot != nil) {
+		if c.assembler != nil || (!c.synced && c.baselinePhase != baselineSnapshotBegin) {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
 		assembler, err := newSnapshotAssembler(body.SnapshotBegin)
@@ -287,13 +335,16 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 			return err
 		}
 		c.assembler = assembler
+		if !c.synced {
+			c.baselinePhase = baselineSnapshotChunks
+		}
 	case *sessionproto.ServerEnvelope_SnapshotChunk:
-		if c.assembler == nil {
+		if c.assembler == nil || (!c.synced && c.baselinePhase != baselineSnapshotChunks) {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
 		return c.assembler.Add(body.SnapshotChunk)
 	case *sessionproto.ServerEnvelope_SnapshotEnd:
-		if c.assembler == nil {
+		if c.assembler == nil || (!c.synced && c.baselinePhase != baselineSnapshotChunks) {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
 		snapshot, err := c.assembler.Finish(body.SnapshotEnd)
@@ -305,64 +356,90 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 			c.snapshot = snapshot
 		} else {
 			c.stagedSnapshot = snapshot
+			c.baselinePhase = baselineStatuses
 		}
 	case *sessionproto.ServerEnvelope_PtyStatus:
 		status, err := statusFromProto(body.PtyStatus)
 		if err != nil {
 			return err
 		}
-		if _, duplicate := c.stagedStatuses[status.PTYID]; duplicate {
-			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
-		}
-		c.stagedStatuses[status.PTYID] = status
-		if c.synced {
+		if !c.synced {
+			if c.baselinePhase != baselineStatuses || status.PTYID <= c.lastBaselineStatusID || len(c.stagedStatuses) >= c.replayLimits.maxPTYs {
+				return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+			}
+			c.stagedStatuses[status.PTYID] = status
+			c.lastBaselineStatusID = status.PTYID
+		} else {
+			if _, exists := c.statuses[status.PTYID]; !exists && len(c.statuses) >= c.replayLimits.maxPTYs {
+				return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+			}
 			c.statuses[status.PTYID] = status
 		}
 	case *sessionproto.ServerEnvelope_ReplayBegin:
-		if !hasCapability(c.capabilities, sessionproto.Capability_RAW_REPLAY) || c.currentReplay != nil || body.ReplayBegin == nil ||
-			body.ReplayBegin.PtyId == 0 || body.ReplayBegin.FirstOffset > body.ReplayBegin.NextOffset ||
-			body.ReplayBegin.NextOffset-body.ReplayBegin.FirstOffset > ports.MaxReplayPTYBytes {
+		ptyID := domain.ObjectID(0)
+		if body.ReplayBegin != nil {
+			ptyID = domain.ObjectID(body.ReplayBegin.PtyId)
+		}
+		if c.synced || !hasCapability(c.capabilities, sessionproto.Capability_RAW_REPLAY) || c.currentReplay != nil || body.ReplayBegin == nil ||
+			!ptyID.Valid() || (c.baselinePhase != baselineStatuses && c.baselinePhase != baselineReplays) ||
+			ptyID <= c.lastBaselineReplayID || len(c.stagedReplays) >= c.replayLimits.maxPTYs || body.ReplayBegin.FirstOffset > body.ReplayBegin.NextOffset {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
-		if _, duplicate := c.stagedReplays[domain.ObjectID(body.ReplayBegin.PtyId)]; duplicate {
+		span := body.ReplayBegin.NextOffset - body.ReplayBegin.FirstOffset
+		if span > c.replayLimits.ptyBytes || span > c.replayLimits.globalBytes || c.stagedReplayBytes > c.replayLimits.globalBytes-span {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
+		c.stagedReplayBytes += span
 		c.currentReplay = &ports.PTYReplay{
-			PTYID:       domain.ObjectID(body.ReplayBegin.PtyId),
+			PTYID:       ptyID,
 			FirstOffset: body.ReplayBegin.FirstOffset,
 			NextOffset:  body.ReplayBegin.NextOffset,
 			Truncated:   body.ReplayBegin.Truncated,
 		}
+		c.baselinePhase = baselineReplays
+		c.lastBaselineReplayID = ptyID
 	case *sessionproto.ServerEnvelope_PtyOutput:
 		if body.PtyOutput == nil || body.PtyOutput.PtyId == 0 || len(body.PtyOutput.Data) == 0 || len(body.PtyOutput.Data) > ports.MaxPTYChunkBytes {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
 		if c.currentReplay != nil {
-			return appendReplayChunk(c.currentReplay, body.PtyOutput)
+			if c.stagedReplayChunks >= c.replayLimits.maxChunks {
+				return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+			}
+			if err := appendReplayChunk(c.currentReplay, body.PtyOutput); err != nil {
+				return err
+			}
+			c.stagedReplayChunks++
+			return nil
 		}
 		if !c.synced {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
-		return appendLiveOutput(c.replays, body.PtyOutput)
+		return c.replays.Append(body.PtyOutput)
 	case *sessionproto.ServerEnvelope_ReplayEnd:
-		if c.currentReplay == nil || body.ReplayEnd == nil || domain.ObjectID(body.ReplayEnd.PtyId) != c.currentReplay.PTYID || replayObservedNext(*c.currentReplay) != c.currentReplay.NextOffset {
+		if c.synced || c.baselinePhase != baselineReplays || c.currentReplay == nil || body.ReplayEnd == nil || domain.ObjectID(body.ReplayEnd.PtyId) != c.currentReplay.PTYID || replayObservedNext(*c.currentReplay) != c.currentReplay.NextOffset {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 		}
-		replay := clonePTYReplay(*c.currentReplay)
+		replay := *c.currentReplay
 		c.stagedReplays[replay.PTYID] = replay
-		if c.synced {
-			c.replays[replay.PTYID] = replay
-		}
 		c.currentReplay = nil
 	case *sessionproto.ServerEnvelope_SyncComplete:
-		if c.synced || body.SyncComplete == nil || c.assembler != nil || c.currentReplay != nil || c.stagedSnapshot == nil {
+		if c.synced || body.SyncComplete == nil || (c.baselinePhase != baselineStatuses && c.baselinePhase != baselineReplays) || c.assembler != nil || c.currentReplay != nil || c.stagedSnapshot == nil {
 			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+		}
+		projection, err := clientReplayProjectionFromBaseline(c.replayLimits, c.stagedReplays)
+		if err != nil {
+			return err
 		}
 		c.synced = true
 		c.snapshot = c.stagedSnapshot
-		c.statuses = cloneStatuses(c.stagedStatuses)
-		c.replays = cloneReplays(c.stagedReplays)
+		c.statuses = c.stagedStatuses
+		c.replays = projection
+		c.stagedSnapshot = nil
+		c.stagedStatuses = nil
+		c.stagedReplays = nil
 		c.lastSequence = body.SyncComplete.EventSequence
+		c.baselinePhase = baselineComplete
 		c.syncOnce.Do(func() { close(c.syncComplete) })
 	case *sessionproto.ServerEnvelope_PtyExited:
 		if !c.synced || body.PtyExited == nil || body.PtyExited.PtyId == 0 || body.PtyExited.LeafId == 0 {
@@ -370,6 +447,9 @@ func (c *ProtocolClient) consumeProjectionEnvelope(envelope *sessionproto.Server
 		}
 		delete(c.statuses, domain.ObjectID(body.PtyExited.PtyId))
 	case *sessionproto.ServerEnvelope_RuntimeState:
+		if !c.synced {
+			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+		}
 		state, err := runtimeStateFromProto(body.RuntimeState)
 		if err != nil {
 			return err
@@ -394,7 +474,8 @@ func statusFromProto(status *sessionproto.PTYStatus) (ports.PTYStatus, error) {
 }
 
 func appendReplayChunk(replay *ports.PTYReplay, output *sessionproto.PTYOutput) error {
-	if domain.ObjectID(output.PtyId) != replay.PTYID || output.Offset != replayObservedNext(*replay) || output.Offset+uint64(len(output.Data)) > replay.NextOffset {
+	if domain.ObjectID(output.PtyId) != replay.PTYID || output.Offset != replayObservedNext(*replay) ||
+		output.Offset > replay.NextOffset || uint64(len(output.Data)) > replay.NextOffset-output.Offset {
 		return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 	}
 	replay.Chunks = append(replay.Chunks, ports.ReplayChunk{Offset: output.Offset, Data: append([]byte(nil), output.Data...)})
@@ -409,19 +490,121 @@ func replayObservedNext(replay ports.PTYReplay) uint64 {
 	return last.Offset + uint64(len(last.Data))
 }
 
-func appendLiveOutput(replays map[domain.ObjectID]ports.PTYReplay, output *sessionproto.PTYOutput) error {
+func newClientReplayProjection(limits clientReplayLimits) *clientReplayProjection {
+	return &clientReplayProjection{
+		replays:  make(map[domain.ObjectID]ports.PTYReplay),
+		elements: make(map[projectionChunkKey]*list.Element),
+		limits:   limits,
+	}
+}
+
+func clientReplayProjectionFromBaseline(limits clientReplayLimits, source map[domain.ObjectID]ports.PTYReplay) (*clientReplayProjection, error) {
+	projection := newClientReplayProjection(limits)
+	ptyIDs := make([]domain.ObjectID, 0, len(source))
+	for ptyID := range source {
+		ptyIDs = append(ptyIDs, ptyID)
+	}
+	sort.Slice(ptyIDs, func(first, second int) bool { return ptyIDs[first] < ptyIDs[second] })
+	for _, ptyID := range ptyIDs {
+		replay := source[ptyID]
+		if len(source) > limits.maxPTYs || !ptyID.Valid() || replay.PTYID != ptyID || replay.FirstOffset > replay.NextOffset {
+			return nil, ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+		}
+		span := replay.NextOffset - replay.FirstOffset
+		if span > limits.ptyBytes || span > limits.globalBytes || projection.bytes > limits.globalBytes-span {
+			return nil, ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+		}
+		observed := replay.FirstOffset
+		for _, chunk := range replay.Chunks {
+			if len(chunk.Data) == 0 || len(chunk.Data) > ports.MaxPTYChunkBytes || chunk.Offset != observed ||
+				chunk.Offset > replay.NextOffset || uint64(len(chunk.Data)) > replay.NextOffset-chunk.Offset {
+				return nil, ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+			}
+			if projection.global.Len() >= limits.maxChunks {
+				return nil, ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+			}
+			key := projectionChunkKey{ptyID: ptyID, offset: chunk.Offset}
+			projection.elements[key] = projection.global.PushBack(key)
+			observed += uint64(len(chunk.Data))
+		}
+		if observed != replay.NextOffset {
+			return nil, ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+		}
+		projection.replays[ptyID] = replay
+		projection.bytes += span
+	}
+	return projection, nil
+}
+
+func (p *clientReplayProjection) Append(output *sessionproto.PTYOutput) error {
+	if p == nil || output == nil || output.PtyId == 0 || len(output.Data) == 0 || len(output.Data) > ports.MaxPTYChunkBytes ||
+		output.Offset > ^uint64(0)-uint64(len(output.Data)) {
+		return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+	}
 	ptyID := domain.ObjectID(output.PtyId)
-	replay := replays[ptyID]
+	replay := p.replays[ptyID]
 	if replay.PTYID == 0 {
+		if len(p.replays) >= p.limits.maxPTYs {
+			return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
+		}
 		replay = ports.PTYReplay{PTYID: ptyID, FirstOffset: output.Offset, NextOffset: output.Offset}
 	}
 	if output.Offset != replay.NextOffset {
 		return ports.NewRuntimeError(ports.ProtocolViolation, errProtocolSequence)
 	}
 	replay.Chunks = append(replay.Chunks, ports.ReplayChunk{Offset: output.Offset, Data: append([]byte(nil), output.Data...)})
-	replay.NextOffset += uint64(len(output.Data))
-	replays[ptyID] = replay
+	replay.NextOffset = output.Offset + uint64(len(output.Data))
+	p.replays[ptyID] = replay
+	key := projectionChunkKey{ptyID: ptyID, offset: output.Offset}
+	p.elements[key] = p.global.PushBack(key)
+	p.bytes += uint64(len(output.Data))
+
+	for replay := p.replays[ptyID]; replay.NextOffset-replay.FirstOffset > p.limits.ptyBytes; replay = p.replays[ptyID] {
+		p.evictOldest(ptyID)
+	}
+	for len(p.elements) > p.limits.maxChunks {
+		oldest := p.global.Front().Value.(projectionChunkKey)
+		p.evictOldest(oldest.ptyID)
+	}
+	for p.bytes > p.limits.globalBytes {
+		oldest := p.global.Front()
+		if oldest == nil {
+			return ports.NewRuntimeError(ports.RuntimeInvariant, errUnexpectedResponse)
+		}
+		p.evictOldest(oldest.Value.(projectionChunkKey).ptyID)
+	}
 	return nil
+}
+
+func (p *clientReplayProjection) evictOldest(ptyID domain.ObjectID) {
+	replay := p.replays[ptyID]
+	chunk := replay.Chunks[0]
+	key := projectionChunkKey{ptyID: ptyID, offset: chunk.Offset}
+	p.global.Remove(p.elements[key])
+	delete(p.elements, key)
+	p.bytes -= uint64(len(chunk.Data))
+	copy(replay.Chunks, replay.Chunks[1:])
+	replay.Chunks[len(replay.Chunks)-1] = ports.ReplayChunk{}
+	replay.Chunks = replay.Chunks[:len(replay.Chunks)-1]
+	replay.Truncated = true
+	if len(replay.Chunks) == 0 {
+		replay.FirstOffset = replay.NextOffset
+	} else {
+		replay.FirstOffset = replay.Chunks[0].Offset
+	}
+	p.replays[ptyID] = replay
+}
+
+func (p *clientReplayProjection) Replays() []ports.PTYReplay {
+	if p == nil {
+		return nil
+	}
+	replays := make([]ports.PTYReplay, 0, len(p.replays))
+	for _, replay := range p.replays {
+		replays = append(replays, clonePTYReplay(replay))
+	}
+	sort.Slice(replays, func(first, second int) bool { return replays[first].PTYID < replays[second].PTYID })
+	return replays
 }
 
 func runtimeStateFromProto(state *sessionproto.RuntimeState) (ports.RuntimeState, error) {
@@ -481,13 +664,22 @@ func (c *ProtocolClient) request(ctx context.Context, envelope *sessionproto.Cli
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if envelope == nil || envelope.Body == nil {
+		return nil, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
+	}
+
+	// Allocation and transmission share the write critical section so request
+	// IDs reach the wire in the same strictly increasing order they are issued.
+	c.writeMu.Lock()
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		c.writeMu.Unlock()
 		return nil, net.ErrClosed
 	}
 	if c.nextID == ^uint64(0) {
 		c.mu.Unlock()
+		c.writeMu.Unlock()
 		return nil, ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidRequest)
 	}
 	c.nextID++
@@ -496,12 +688,7 @@ func (c *ProtocolClient) request(ctx context.Context, envelope *sessionproto.Cli
 	c.pending[requestID] = pending
 	c.mu.Unlock()
 
-	if envelope == nil || envelope.Body == nil {
-		c.removePending(requestID)
-		return nil, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
-	}
 	envelope.RequestId = requestID
-	c.writeMu.Lock()
 	err := sessionproto.Write(c.conn, envelope)
 	c.writeMu.Unlock()
 	if err != nil {
@@ -727,12 +914,7 @@ func (c *ProtocolClient) PTYStatuses() []ports.PTYStatus {
 func (c *ProtocolClient) PTYReplays() []ports.PTYReplay {
 	c.projectionMu.RLock()
 	defer c.projectionMu.RUnlock()
-	replays := make([]ports.PTYReplay, 0, len(c.replays))
-	for _, replay := range c.replays {
-		replays = append(replays, clonePTYReplay(replay))
-	}
-	sort.Slice(replays, func(first, second int) bool { return replays[first].PTYID < replays[second].PTYID })
-	return replays
+	return c.replays.Replays()
 }
 
 func clonePTYReplay(replay ports.PTYReplay) ports.PTYReplay {
@@ -744,38 +926,22 @@ func clonePTYReplay(replay ports.PTYReplay) ports.PTYReplay {
 	return copyReplay
 }
 
-func cloneStatuses(source map[domain.ObjectID]ports.PTYStatus) map[domain.ObjectID]ports.PTYStatus {
-	clone := make(map[domain.ObjectID]ports.PTYStatus, len(source))
-	for id, status := range source {
-		clone[id] = status
-	}
-	return clone
-}
-
-func cloneReplays(source map[domain.ObjectID]ports.PTYReplay) map[domain.ObjectID]ports.PTYReplay {
-	clone := make(map[domain.ObjectID]ports.PTYReplay, len(source))
-	for id, replay := range source {
-		clone[id] = clonePTYReplay(replay)
-	}
-	return clone
-}
-
 func (c *ProtocolClient) Close() error {
 	if c == nil {
 		return nil
 	}
 	c.closeOnce.Do(func() {
+		c.writeMu.Lock()
 		c.mu.Lock()
 		c.closed = true
 		if c.nextID != ^uint64(0) {
 			c.nextID++
 			requestID := c.nextID
-			c.writeMu.Lock()
 			_ = sessionproto.Write(c.conn, &sessionproto.ClientEnvelope{RequestId: requestID, Body: &sessionproto.ClientEnvelope_Disconnect{Disconnect: &sessionproto.Disconnect{}}})
-			c.writeMu.Unlock()
 		}
 		close(c.closedSignal)
 		c.mu.Unlock()
+		c.writeMu.Unlock()
 		c.closeErr = c.conn.Close()
 		if errors.Is(c.closeErr, net.ErrClosed) {
 			c.closeErr = nil

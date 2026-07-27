@@ -97,6 +97,42 @@ func TestSessionConnectionValidatesHandshake(t *testing.T) {
 	}
 }
 
+func TestRequestIDsAreStrictlyIncreasingForConnectionLifetime(t *testing.T) {
+	tests := []struct {
+		name       string
+		helloID    uint64
+		requestIDs []uint64
+		wantError  bool
+	}{
+		{name: "accepts increasing ids through maximum", helloID: 1, requestIDs: []uint64{2, 9, ^uint64(0)}},
+		{name: "rejects duplicate", helloID: 1, requestIDs: []uint64{2, 2}, wantError: true},
+		{name: "rejects reordered id", helloID: 1, requestIDs: []uint64{3, 2}, wantError: true},
+		{name: "rejects zero", helloID: 1, requestIDs: []uint64{0}, wantError: true},
+		{name: "maximum hello exhausts id space", helloID: ^uint64(0), requestIDs: []uint64{^uint64(0)}, wantError: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sequence, err := newRequestIDSequence(tt.helloID)
+			if err != nil {
+				t.Fatalf("newRequestIDSequence() error = %v", err)
+			}
+			for _, requestID := range tt.requestIDs {
+				err = sequence.Accept(requestID)
+				if err != nil {
+					break
+				}
+			}
+			if (err != nil) != tt.wantError {
+				t.Fatalf("request id sequence error = %v, wantError %v", err, tt.wantError)
+			}
+			if err != nil && ports.RuntimeCodeOf(err) != ports.ProtocolViolation {
+				t.Fatalf("request id sequence code = %v, want %v", ports.RuntimeCodeOf(err), ports.ProtocolViolation)
+			}
+		})
+	}
+}
+
 func TestLiveQueueAdmitsBatchesAtomically(t *testing.T) {
 	tests := []struct {
 		name      string

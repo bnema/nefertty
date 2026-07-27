@@ -132,6 +132,76 @@ func TestProtocolServerHandshakeCorrelationBusyAndRecovery(t *testing.T) {
 	}
 }
 
+func TestProtocolServerBoundsIdleHandshakes(t *testing.T) {
+	tests := []struct {
+		name             string
+		handshakeTimeout time.Duration
+	}{
+		{name: "caps pending peers and expires every admitted idle handshake", handshakeTimeout: time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runtimeDir := newTmpfsRuntime(t)
+			t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+			service := portsmocks.NewMockSessionService(t)
+			server, err := NewProtocolServer(service, quietProtocolClock(t), WithProtocolHandshakeTimeout(tt.handshakeTimeout))
+			if err != nil {
+				t.Fatalf("NewProtocolServer() error = %v", err)
+			}
+			t.Cleanup(func() { _ = server.Close() })
+			serveCtx, cancelServe := context.WithCancel(context.Background())
+			defer cancelServe()
+			serveErr := make(chan error, 1)
+			go func() { serveErr <- server.Serve(serveCtx) }()
+
+			idle := make([]*net.UnixConn, 0, ports.MaxPendingHandshakes)
+			for range ports.MaxPendingHandshakes {
+				conn := dialRawProtocol(t, runtimeDir)
+				idle = append(idle, conn)
+				t.Cleanup(func() { _ = conn.Close() })
+			}
+			waitForProtocolConnectionCount(t, server, ports.MaxPendingHandshakes, tt.handshakeTimeout)
+
+			extra := dialRawProtocol(t, runtimeDir)
+			defer extra.Close()
+			if err := extra.SetReadDeadline(time.Now().Add(tt.handshakeTimeout / 2)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := extra.Read(make([]byte, 1)); err == nil {
+				t.Fatal("peer above handshake admission limit remained open")
+			} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+				t.Fatalf("peer above handshake admission limit was not rejected promptly: %v", err)
+			}
+
+			for index, conn := range idle {
+				if err := conn.SetReadDeadline(time.Now().Add(2 * tt.handshakeTimeout)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.Read(make([]byte, 1)); err == nil {
+					t.Fatalf("idle handshake %d remained open", index)
+				} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+					t.Fatalf("idle handshake %d did not expire: %v", index, err)
+				}
+			}
+			waitForProtocolConnectionCount(t, server, 0, tt.handshakeTimeout)
+
+			cancelServe()
+			if err := server.Stop(context.Background()); err != nil {
+				t.Fatalf("Stop() error = %v", err)
+			}
+			select {
+			case err := <-serveErr:
+				if err != nil {
+					t.Fatalf("Serve() error = %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Serve did not stop")
+			}
+		})
+	}
+}
+
 func TestProtocolServerHeartbeatUsesTimeoutAndResetsOnActivity(t *testing.T) {
 	tests := []struct {
 		name string
@@ -274,6 +344,23 @@ func TestProtocolServerDisconnectsOverflowingClientAndKeepsServing(t *testing.T)
 
 	for _, tt := range tests {
 		t.Run(tt.name, tt.run)
+	}
+}
+
+func waitForProtocolConnectionCount(t *testing.T, server *ProtocolServer, wanted int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		server.mu.Lock()
+		count := len(server.connections)
+		server.mu.Unlock()
+		if count == wanted {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("protocol connection count = %d, want %d", count, wanted)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

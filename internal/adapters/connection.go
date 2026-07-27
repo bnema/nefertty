@@ -18,9 +18,10 @@ const (
 )
 
 var (
-	errInvalidHello    = errors.New("invalid protocol hello")
-	errLiveQueueClosed = errors.New("live protocol queue closed")
-	errLiveQueueFull   = errors.New("live protocol queue limit exceeded")
+	errInvalidHello             = errors.New("invalid protocol hello")
+	errInvalidRequestIDSequence = errors.New("protocol request ids must strictly increase")
+	errLiveQueueClosed          = errors.New("live protocol queue closed")
+	errLiveQueueFull            = errors.New("live protocol queue limit exceeded")
 )
 
 func serverCapabilities() []sessionproto.Capability {
@@ -58,6 +59,28 @@ func validateHello(hello *sessionproto.Hello) ([]sessionproto.Capability, error)
 		}
 	}
 	return negotiated, nil
+}
+
+// requestIDSequence is an exact, constant-space duplicate/reordering check.
+// After nonzero Hello, every request ID must strictly increase; reaching the
+// uint64 maximum therefore exhausts the connection's request-ID space.
+type requestIDSequence struct {
+	last uint64
+}
+
+func newRequestIDSequence(helloID uint64) (*requestIDSequence, error) {
+	if helloID == 0 {
+		return nil, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequestIDSequence)
+	}
+	return &requestIDSequence{last: helloID}, nil
+}
+
+func (s *requestIDSequence) Accept(requestID uint64) error {
+	if s == nil || requestID == 0 || requestID <= s.last {
+		return ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequestIDSequence)
+	}
+	s.last = requestID
+	return nil
 }
 
 func hasCapability(capabilities []sessionproto.Capability, wanted sessionproto.Capability) bool {
