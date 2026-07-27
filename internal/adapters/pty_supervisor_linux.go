@@ -199,7 +199,12 @@ func (s *PTYSupervisor) Ensure(
 		done := pending.done
 		s.launchWG.Add(1)
 		s.mu.Unlock()
-		defer s.launchWG.Done()
+		launchOwnershipTransferred := false
+		defer func() {
+			if !launchOwnershipTransferred {
+				s.launchWG.Done()
+			}
+		}()
 
 		shell, err := s.resolveShell()
 		if err != nil {
@@ -228,7 +233,14 @@ func (s *PTYSupervisor) Ensure(
 			s.finishPendingLaunch(ptyID, pending, done, false)
 			return ports.PTYStatus{}, ctx.Err()
 		}
-		launched := <-result
+		var launched launchResult
+		select {
+		case launched = <-result:
+		case <-ctx.Done():
+			launchOwnershipTransferred = true
+			go s.cleanupCanceledLaunch(ptyID, pending, done, result)
+			return ports.PTYStatus{}, ctx.Err()
+		}
 		if launched.err != nil {
 			s.finishPendingLaunch(ptyID, pending, done, false)
 			return ports.PTYStatus{}, ports.NewRuntimeError(ports.PTYUnavailable, launched.err)
@@ -240,6 +252,22 @@ func (s *PTYSupervisor) Ensure(
 		}
 		return status, nil
 	}
+}
+
+func (s *PTYSupervisor) cleanupCanceledLaunch(
+	ptyID domain.ObjectID,
+	pending *pendingPTY,
+	done chan struct{},
+	result <-chan launchResult,
+) {
+	defer s.launchWG.Done()
+	launched := <-result
+	if launched.err == nil {
+		s.cleanupLaunched(launched)
+	}
+	// Keep the reservation until cleanup completes so no replacement launch can
+	// overlap the child whose result was handed off by the canceled caller.
+	s.finishPendingLaunch(ptyID, pending, done, true)
 }
 
 func (s *PTYSupervisor) registerLaunched(

@@ -29,6 +29,7 @@ func TestPTYSupervisor(t *testing.T) {
 		run  func(*testing.T)
 	}{
 		{name: "ensure is idempotent and rejects a conflicting leaf", run: testPTYEnsureIdentity},
+		{name: "cancels ensure while preserving late launch cleanup ownership", run: testPTYLaunchCancellation},
 		{name: "round trips full input through real PTY output", run: testPTYInputOutput},
 		{name: "retries short writes until the complete input is written", run: testPTYShortWrite},
 		{name: "interrupts blocked and queued writes on cancellation", run: testPTYBlockedWriteCancellation},
@@ -54,6 +55,101 @@ func TestPTYSupervisor(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			test.run(t)
 		})
+	}
+}
+
+func testPTYLaunchCancellation(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+
+	var waits atomic.Int32
+	var signals atomic.Int32
+	var pgid atomic.Int64
+	supervisor := newTestPTYSupervisor(t, "trap '' HUP TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
+		config.beforeStart = func() {
+			close(entered)
+			<-release
+		}
+		config.signalGroup = func(processGroup int, signal syscall.Signal) error {
+			signals.Add(1)
+			pgid.Store(int64(processGroup))
+			return signalProcessGroup(processGroup, signal)
+		}
+		config.waitCommand = func(command *exec.Cmd) error {
+			waits.Add(1)
+			return command.Wait()
+		}
+	})
+
+	ensureCtx, cancelEnsure := context.WithCancel(context.Background())
+	ensureResult := make(chan error, 1)
+	go func() {
+		_, err := supervisor.Ensure(ensureCtx, 1, 2, ports.PTYSize{Rows: 24, Cols: 80})
+		ensureResult <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("launcher did not reach blocked start")
+	}
+
+	cancelEnsure()
+	var ensureErr error
+	ensureReturned := false
+	select {
+	case ensureErr = <-ensureResult:
+		ensureReturned = true
+	case <-time.After(500 * time.Millisecond):
+		t.Error("canceled Ensure remained blocked waiting for its launch result")
+	}
+
+	closeResult := make(chan error, 1)
+	go func() { closeResult <- supervisor.Close(context.Background()) }()
+	select {
+	case err := <-closeResult:
+		t.Fatalf("Close completed before the accepted launch resolved: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	releaseOnce.Do(func() { close(release) })
+	if !ensureReturned {
+		select {
+		case ensureErr = <-ensureResult:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Ensure did not complete after the launch resolved")
+		}
+	}
+	if !errors.Is(ensureErr, context.Canceled) {
+		t.Errorf("canceled Ensure error = %v, want context canceled", ensureErr)
+	}
+	select {
+	case err := <-closeResult:
+		if err != nil {
+			t.Fatalf("Close after late launch cleanup: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not complete after the accepted launch resolved")
+	}
+
+	if got := waits.Load(); got != 1 {
+		t.Errorf("late launch Wait calls = %d, want 1", got)
+	}
+	if got := signals.Load(); got != 1 {
+		t.Errorf("late launch cleanup signals = %d, want 1", got)
+	}
+	if got := int(pgid.Load()); got <= 0 {
+		t.Errorf("late launch process group = %d, want positive", got)
+	} else if err := signalProcessGroup(got, 0); !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("late launch process group %d remains after Close: %v", got, err)
+	}
+	supervisor.mu.Lock()
+	processes := len(supervisor.processes)
+	pending := len(supervisor.pending)
+	supervisor.mu.Unlock()
+	if processes != 0 || pending != 0 {
+		t.Errorf("process/pending entries after Close = %d/%d, want 0/0", processes, pending)
 	}
 }
 
