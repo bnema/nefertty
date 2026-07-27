@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -289,6 +290,9 @@ func TestStartupTruncatedDatabase(t *testing.T) {
 			if err != nil {
 				t.Fatalf("opening truncated database crashed or returned the wrong result: %v\n%s", err, output)
 			}
+			if !bytes.Contains(output, []byte("truncated-database-probe-ran")) {
+				t.Fatalf("truncated database probe did not run: %q", output)
+			}
 		}},
 	}
 	for _, tt := range tests {
@@ -312,10 +316,13 @@ func TestStartupTruncatedDatabaseProbe(t *testing.T) {
 	}
 	runtime := os.Getenv("NEFERTTY_TRUNCATED_DB_RUNTIME")
 	if runtime == "" {
-		t.Skip("subprocess probe")
+		t.Skip("probe runs only in the subprocess launched by TestStartupTruncatedDatabase")
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { tt.run(t, runtime) })
+	}
+	if _, err := fmt.Fprintln(os.Stdout, "truncated-database-probe-ran"); err != nil {
+		t.Fatalf("write probe sentinel: %v", err)
 	}
 }
 
@@ -399,7 +406,7 @@ func chownToDifferentUID(t *testing.T, path string) {
 	}
 	if err = os.Chown(path, uid, int(stat.Gid)); err != nil {
 		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
-			t.Skipf("cannot chown %s to different UID %d: %v", path, uid, err)
+			t.Skipf("CAP_CHOWN unavailable: cannot chown %s to different UID %d: %v", path, uid, err)
 		}
 		t.Fatalf("chown %s to different UID %d: %v", path, uid, err)
 	}
