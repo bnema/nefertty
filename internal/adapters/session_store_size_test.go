@@ -72,7 +72,11 @@ func checkNewerSecondMetaTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			t.Errorf("close truncated database: %v", closeErr)
+		}
+	}()
 	if err = validatePhysicalDatabase(file, false); !errors.Is(err, bbolterrors.ErrInvalidMapping) {
 		t.Fatalf("validatePhysicalDatabase() error = %v, want ErrInvalidMapping", err)
 	}

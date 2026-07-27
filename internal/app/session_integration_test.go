@@ -80,58 +80,80 @@ func testCompositorRestartPreservesPTY(t *testing.T) {
 	session.stop(t)
 }
 
-func TestSessionRestartRespawnsPTY(t *testing.T) {
+func TestSessionGracefulRestartRespawnsPTY(t *testing.T) {
 	tests := []struct {
 		name   string
 		signal os.Signal
 		killed bool
 	}{
 		{name: "graceful restart", signal: syscall.SIGTERM},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testSessionRestartRespawnsPTY(t, tt.signal, tt.killed)
+		})
+	}
+}
+
+func TestSessionKilledRestartRespawnsPTY(t *testing.T) {
+	tests := []struct {
+		name   string
+		signal os.Signal
+		killed bool
+	}{
 		{name: "SIGKILL restart and parent death", signal: syscall.SIGKILL, killed: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			runtimeDir := newIntegrationRuntimeDir(t)
-			leafID, ptyID := seedShellSession(t)
-			helper := writeIntegrationShell(t, runtimeDir)
-
-			firstSession := startSessionProcess(t, ctx, runtimeDir, helper)
-			firstClient := dialIntegrationClient(t, ctx, runtimeDir)
-			firstBaseline := firstClient.readBaseline(t)
-			firstStatus := requireSinglePTY(t, firstBaseline, leafID, ptyID)
-			firstClient.writePTYAndAwaitOutput(t, ptyID, "hold first-owner-ready\n", "HELPER:first-owner-ready")
-			firstClient.disconnect(t)
-
-			pidfd, err := unix.PidfdOpen(firstStatus.pid, 0)
-			if err != nil {
-				t.Fatalf("pidfd_open shell leader %d: %v", firstStatus.pid, err)
-			}
-			defer unix.Close(pidfd)
-			firstSession.signalAndWait(t, tt.signal, tt.killed)
-			awaitPIDFDExit(t, ctx, pidfd, firstStatus.pid)
-
-			secondSession := startSessionProcess(t, ctx, runtimeDir, helper)
-			secondClient := dialIntegrationClient(t, ctx, runtimeDir)
-			secondBaseline := secondClient.readBaseline(t)
-			secondStatus := requireSinglePTY(t, secondBaseline, leafID, ptyID)
-			if secondStatus.pid == firstStatus.pid {
-				t.Fatalf("replacement PID = old PID %d", firstStatus.pid)
-			}
-			secondClient.writePTYAndAwaitOutput(t, ptyID, "hold replacement-ready\n", "HELPER:replacement-ready")
-			secondClient.disconnect(t)
-
-			auditClient := dialIntegrationClient(t, ctx, runtimeDir)
-			auditBaseline := auditClient.readBaseline(t)
-			auditStatus := requireSinglePTY(t, auditBaseline, leafID, ptyID)
-			if auditStatus.pid != secondStatus.pid {
-				t.Fatalf("replacement changed during reconnect: first replacement PID %d, audit PID %d", secondStatus.pid, auditStatus.pid)
-			}
-			auditClient.disconnect(t)
-			secondSession.signalAndWait(t, syscall.SIGTERM, false)
+			testSessionRestartRespawnsPTY(t, tt.signal, tt.killed)
 		})
 	}
+}
+
+func testSessionRestartRespawnsPTY(t *testing.T, restartSignal os.Signal, killed bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	runtimeDir := newIntegrationRuntimeDir(t)
+	leafID, ptyID := seedShellSession(t)
+	helper := writeIntegrationShell(t, runtimeDir)
+
+	firstSession := startSessionProcess(t, ctx, runtimeDir, helper)
+	firstClient := dialIntegrationClient(t, ctx, runtimeDir)
+	firstBaseline := firstClient.readBaseline(t)
+	firstStatus := requireSinglePTY(t, firstBaseline, leafID, ptyID)
+	firstClient.writePTYAndAwaitOutput(t, ptyID, "hold first-owner-ready\n", "HELPER:first-owner-ready")
+	firstClient.disconnect(t)
+
+	pidfd, err := unix.PidfdOpen(firstStatus.pid, 0)
+	if err != nil {
+		t.Fatalf("pidfd_open shell leader %d: %v", firstStatus.pid, err)
+	}
+	defer func() {
+		if err := unix.Close(pidfd); err != nil {
+			t.Errorf("close pidfd: %v", err)
+		}
+	}()
+	firstSession.signalAndWait(t, restartSignal, killed)
+	awaitPIDFDExit(t, ctx, pidfd, firstStatus.pid)
+
+	secondSession := startSessionProcess(t, ctx, runtimeDir, helper)
+	secondClient := dialIntegrationClient(t, ctx, runtimeDir)
+	secondBaseline := secondClient.readBaseline(t)
+	secondStatus := requireSinglePTY(t, secondBaseline, leafID, ptyID)
+	if secondStatus.pid == firstStatus.pid {
+		t.Fatalf("replacement PID = old PID %d", firstStatus.pid)
+	}
+	secondClient.writePTYAndAwaitOutput(t, ptyID, "hold replacement-ready\n", "HELPER:replacement-ready")
+	secondClient.disconnect(t)
+
+	auditClient := dialIntegrationClient(t, ctx, runtimeDir)
+	auditBaseline := auditClient.readBaseline(t)
+	auditStatus := requireSinglePTY(t, auditBaseline, leafID, ptyID)
+	if auditStatus.pid != secondStatus.pid {
+		t.Fatalf("replacement changed during reconnect: first replacement PID %d, audit PID %d", secondStatus.pid, auditStatus.pid)
+	}
+	auditClient.disconnect(t)
+	secondSession.signalAndWait(t, syscall.SIGTERM, false)
 }
 
 func TestShellExitClosesLeaf(t *testing.T) {
@@ -199,7 +221,7 @@ func TestSessionProcessHelper(t *testing.T) {
 
 func testSessionProcessHelper(t *testing.T) {
 	if os.Getenv(sessionProcessHelperEnv) != "1" {
-		t.Skip("helper subprocess only")
+		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -241,7 +263,7 @@ func TestCompositorProcessHelper(t *testing.T) {
 
 func testCompositorProcessHelper(t *testing.T) {
 	if os.Getenv(compositorProcessHelperEnv) != "1" {
-		t.Skip("helper subprocess only")
+		return
 	}
 	if err := RunCompositor(nil, WithCompositorReady(func() {
 		_, _ = fmt.Fprintln(os.Stdout, "READY")

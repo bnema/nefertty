@@ -167,7 +167,7 @@ func TestPTYParentDeathHelper(t *testing.T) {
 
 func testPTYParentDeathHelper(t *testing.T) {
 	if os.Getenv(ptyParentDeathHelper) != "1" {
-		t.Skip("helper subprocess only")
+		return
 	}
 	shell := os.Getenv("NEFERTTY_PTY_PARENT_DEATH_SHELL")
 	supervisor := newPTYSupervisor(supervisorConfig{

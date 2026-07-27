@@ -30,6 +30,13 @@ func TestPTYSupervisor(t *testing.T) {
 	}{
 		{name: "ensure is idempotent and rejects a conflicting leaf", run: testPTYEnsureIdentity},
 		{name: "cancels ensure while preserving late launch cleanup ownership", run: testPTYLaunchCancellation},
+		{name: "bounds close while an accepted launch is blocked", run: testPTYBlockedLaunchClose},
+		{name: "bounds post-start cleanup while Wait is blocked", run: testPTYBlockedLaunchCollection},
+		{name: "bounds termination while process collection is blocked", run: testPTYBlockedProcessCollection},
+		{name: "bounds close while process collection is blocked", run: testPTYBlockedProcessClose},
+		{name: "bounds termination while writer shutdown is stalled", run: testPTYStalledWriterTermination},
+		{name: "bounds termination while reader shutdown is stalled", run: testPTYStalledReaderTermination},
+		{name: "bounds close while launcher join is stalled", run: testPTYStalledLauncherClose},
 		{name: "round trips full input through real PTY output", run: testPTYInputOutput},
 		{name: "retries short writes until the complete input is written", run: testPTYShortWrite},
 		{name: "interrupts blocked and queued writes on cancellation", run: testPTYBlockedWriteCancellation},
@@ -150,6 +157,297 @@ func testPTYLaunchCancellation(t *testing.T) {
 	supervisor.mu.Unlock()
 	if processes != 0 || pending != 0 {
 		t.Errorf("process/pending entries after Close = %d/%d, want 0/0", processes, pending)
+	}
+}
+
+func testPTYBlockedLaunchClose(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+
+	supervisor := newTestPTYSupervisor(t, "trap '' HUP TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
+		config.beforeStart = func() {
+			close(entered)
+			<-release
+		}
+	})
+	ensureResult := make(chan error, 1)
+	go func() {
+		_, err := supervisor.Ensure(context.Background(), 1, 2, ports.PTYSize{Rows: 24, Cols: 80})
+		ensureResult <- err
+	}()
+	awaitTestSignal(t, entered, "launcher did not accept blocked launch")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := supervisor.Close(ctx)
+	if ports.RuntimeCodeOf(err) != ports.PTYUnavailable || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close error = %v, want typed PTYUnavailable deadline", err)
+	}
+
+	releaseOnce.Do(func() { close(release) })
+	select {
+	case err := <-ensureResult:
+		if !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("Ensure after concurrent Close = %v, want closed pipe", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("accepted launch did not finish after release")
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := supervisor.Close(ctx); err != nil {
+		t.Fatalf("Close after accepted launch cleanup: %v", err)
+	}
+}
+
+func testPTYBlockedLaunchCollection(t *testing.T) {
+	resizeErr := errors.New("injected initial resize failure")
+	waitEntered := make(chan struct{})
+	releaseWait := make(chan struct{})
+	var waits atomic.Int32
+	var resizeCalls atomic.Int32
+	var waitEnteredOnce sync.Once
+	supervisor := newTestPTYSupervisor(t, "trap '' HUP TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
+		config.resizeFile = func(file *os.File, size *pty.Winsize) error {
+			if resizeCalls.Add(1) == 1 {
+				return resizeErr
+			}
+			return pty.Setsize(file, size)
+		}
+		config.waitCommand = func(command *exec.Cmd) error {
+			waits.Add(1)
+			waitEnteredOnce.Do(func() { close(waitEntered) })
+			<-releaseWait
+			return command.Wait()
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := supervisor.Ensure(ctx, 1, 2, ports.PTYSize{Rows: 24, Cols: 80})
+		result <- err
+	}()
+	awaitTestSignal(t, waitEntered, "post-start cleanup did not begin Wait")
+	select {
+	case err := <-result:
+		if ports.RuntimeCodeOf(err) != ports.PTYUnavailable || !errors.Is(err, resizeErr) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Ensure cleanup error = %v, want resize failure joined with typed deadline", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Ensure remained blocked by launch collection")
+	}
+	if got := waits.Load(); got != 1 {
+		t.Fatalf("blocked launch Wait calls = %d, want 1", got)
+	}
+	close(releaseWait)
+	retryCtx, cancelRetry := context.WithTimeout(context.Background(), time.Second)
+	defer cancelRetry()
+	status, err := supervisor.Ensure(retryCtx, 1, 2, ports.PTYSize{Rows: 24, Cols: 80})
+	if err != nil || status.PID <= 0 {
+		t.Fatalf("Ensure retry after late Wait = %#v, %v", status, err)
+	}
+	awaitAtomicCount(t, &waits, 2, "registered retry did not take Wait ownership")
+	supervisor.mu.Lock()
+	process, pending := supervisor.processes[2], supervisor.pending[2]
+	supervisor.mu.Unlock()
+	if process == nil || pending != nil {
+		t.Fatalf("retry ownership process/pending = %v/%v, want present/nil", process != nil, pending != nil)
+	}
+}
+
+func testPTYBlockedProcessCollection(t *testing.T) {
+	waitEntered := make(chan struct{})
+	releaseWait := make(chan struct{})
+	var waits atomic.Int32
+	supervisor := newTestPTYSupervisor(t, "trap 'exit 0' TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
+		config.waitCommand = func(command *exec.Cmd) error {
+			waits.Add(1)
+			close(waitEntered)
+			<-releaseWait
+			return command.Wait()
+		}
+	})
+	if _, err := supervisor.Ensure(context.Background(), 1, 2, ports.PTYSize{Rows: 24, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	awaitTestSignal(t, waitEntered, "registered process collection did not enter Wait")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := supervisor.Terminate(ctx, 2)
+	if ports.RuntimeCodeOf(err) != ports.PTYUnavailable || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Terminate error = %v, want typed PTYUnavailable deadline", err)
+	}
+	if got := waits.Load(); got != 1 {
+		t.Fatalf("blocked process Wait calls = %d, want 1", got)
+	}
+	close(releaseWait)
+	collectionCtx, cancelCollection := context.WithTimeout(context.Background(), time.Second)
+	defer cancelCollection()
+	if err := supervisor.Terminate(collectionCtx, 2); err != nil {
+		t.Fatalf("Terminate after releasing process collection: %v", err)
+	}
+	supervisor.mu.Lock()
+	remaining := supervisor.processes[2]
+	supervisor.mu.Unlock()
+	if remaining != nil || waits.Load() != 1 {
+		t.Fatalf("late collection process/waits = %v/%d, want nil/1", remaining != nil, waits.Load())
+	}
+}
+
+func testPTYBlockedProcessClose(t *testing.T) {
+	waitEntered := make(chan struct{})
+	releaseWait := make(chan struct{})
+	var waits atomic.Int32
+	supervisor := newTestPTYSupervisor(t, "trap '' HUP TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
+		config.waitCommand = func(command *exec.Cmd) error {
+			waits.Add(1)
+			close(waitEntered)
+			<-releaseWait
+			return command.Wait()
+		}
+	})
+	if _, err := supervisor.Ensure(context.Background(), 1, 2, ports.PTYSize{Rows: 24, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	awaitTestSignal(t, waitEntered, "Close collection process did not enter Wait")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := supervisor.Close(ctx)
+	if ports.RuntimeCodeOf(err) != ports.PTYUnavailable || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close error = %v, want typed PTYUnavailable deadline", err)
+	}
+	if waits.Load() != 1 {
+		t.Fatalf("Close process Wait calls = %d, want 1", waits.Load())
+	}
+	close(releaseWait)
+	collectionCtx, cancelCollection := context.WithTimeout(context.Background(), time.Second)
+	defer cancelCollection()
+	if err := supervisor.Close(collectionCtx); err != nil {
+		t.Fatalf("Close retry after late Wait: %v", err)
+	}
+	supervisor.mu.Lock()
+	remaining := supervisor.processes[2]
+	supervisor.mu.Unlock()
+	if remaining != nil || waits.Load() != 1 {
+		t.Fatalf("Close late collection process/waits = %v/%d, want nil/1", remaining != nil, waits.Load())
+	}
+}
+
+func testPTYStalledWriterTermination(t *testing.T) {
+	writeEntered := make(chan struct{})
+	releaseWrite := make(chan struct{})
+	var enterOnce sync.Once
+	supervisor := newTestPTYSupervisor(t, "trap 'exit 0' TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
+		config.writeFile = func(file *os.File, data []byte) (int, error) {
+			enterOnce.Do(func() { close(writeEntered) })
+			<-releaseWrite
+			return syscall.Write(int(file.Fd()), data)
+		}
+	})
+	if _, err := supervisor.Ensure(context.Background(), 1, 2, ports.PTYSize{Rows: 24, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	writeResult := make(chan error, 1)
+	go func() { writeResult <- supervisor.Write(context.Background(), 2, []byte("blocked")) }()
+	awaitTestSignal(t, writeEntered, "writer did not enter stalled write")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	err := supervisor.Terminate(ctx, 2)
+	cancel()
+	if ports.RuntimeCodeOf(err) != ports.PTYUnavailable || !errors.Is(err, context.DeadlineExceeded) {
+		close(releaseWrite)
+		t.Fatalf("Terminate error = %v, want typed PTYUnavailable deadline", err)
+	}
+	close(releaseWrite)
+	collectionCtx, cancelCollection := context.WithTimeout(context.Background(), time.Second)
+	defer cancelCollection()
+	if err := supervisor.Terminate(collectionCtx, 2); err != nil {
+		t.Fatalf("Terminate after releasing writer: %v", err)
+	}
+	select {
+	case <-writeResult:
+	case <-collectionCtx.Done():
+		t.Fatalf("stalled Write did not finish: %v", collectionCtx.Err())
+	}
+}
+
+func testPTYStalledReaderTermination(t *testing.T) {
+	readEntered := make(chan struct{})
+	releaseRead := make(chan struct{})
+	var enterOnce sync.Once
+	supervisor := newTestPTYSupervisor(t, "trap 'exit 0' TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
+		config.readFile = func(*os.File, []byte) (int, error) {
+			enterOnce.Do(func() { close(readEntered) })
+			<-releaseRead
+			return 0, io.EOF
+		}
+	})
+	if _, err := supervisor.Ensure(context.Background(), 1, 2, ports.PTYSize{Rows: 24, Cols: 80}); err != nil {
+		t.Fatal(err)
+	}
+	awaitTestSignal(t, readEntered, "reader did not enter stalled read")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	err := supervisor.Terminate(ctx, 2)
+	cancel()
+	if ports.RuntimeCodeOf(err) != ports.PTYUnavailable || !errors.Is(err, context.DeadlineExceeded) {
+		close(releaseRead)
+		t.Fatalf("Terminate error = %v, want typed PTYUnavailable deadline", err)
+	}
+	close(releaseRead)
+	collectionCtx, cancelCollection := context.WithTimeout(context.Background(), time.Second)
+	defer cancelCollection()
+	if err := supervisor.Terminate(collectionCtx, 2); err != nil {
+		t.Fatalf("Terminate after releasing reader: %v", err)
+	}
+}
+
+func testPTYStalledLauncherClose(t *testing.T) {
+	supervisor := newTestPTYSupervisor(t, "exit 0", nil)
+	realLauncherDone := supervisor.launcherDone
+	stalledLauncherDone := make(chan struct{})
+	supervisor.launcherDone = stalledLauncherDone
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	err := supervisor.Close(ctx)
+	cancel()
+	if ports.RuntimeCodeOf(err) != ports.PTYUnavailable || !errors.Is(err, context.DeadlineExceeded) {
+		close(stalledLauncherDone)
+		t.Fatalf("Close error = %v, want typed PTYUnavailable deadline", err)
+	}
+	supervisor.launcherDone = realLauncherDone
+	collectionCtx, cancelCollection := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancelCollection()
+	if err := supervisor.Close(collectionCtx); err != nil {
+		close(stalledLauncherDone)
+		t.Fatalf("Close did not retry the launcher join with its caller context: %v", err)
+	}
+	close(stalledLauncherDone)
+}
+
+func awaitTestSignal(t *testing.T, signal <-chan struct{}, message string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(time.Second):
+		t.Fatal(message)
+	}
+}
+
+func awaitAtomicCount(t *testing.T, value *atomic.Int32, want int32, message string) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for value.Load() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: got %d, want %d", message, value.Load(), want)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -362,10 +660,11 @@ func TestLaunchLoopTeardown(t *testing.T) {
 	}{
 		{name: "publishes completion only after unlocking its OS thread", run: func(t *testing.T) {
 			requests := make(chan launchRequest)
-			close(requests)
+			stop := make(chan struct{})
+			close(stop)
 			done := make(chan struct{})
 			var unlocked atomic.Bool
-			go launchLoopWithThreadHooks(requests, done, func() {}, func() { unlocked.Store(true) })
+			go launchLoopWithThreadHooks(requests, stop, done, func() {}, func() { unlocked.Store(true) })
 			select {
 			case <-done:
 				if !unlocked.Load() {
@@ -647,10 +946,11 @@ func testPTYResize(t *testing.T) {
 					callMu.Lock()
 					calls = append(calls, size)
 					callMu.Unlock()
-					if size == first {
+					switch size {
+					case first:
 						close(firstApplied)
 						<-releaseFirst
-					} else if size == second {
+					case second:
 						close(secondApplied)
 					}
 					return nil

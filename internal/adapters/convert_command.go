@@ -15,98 +15,136 @@ func commandFromProto(apply *sessionproto.ApplyCommand) (domain.VersionedCommand
 	if apply == nil {
 		return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
 	}
-
 	var command domain.Command
 	var err error
 	switch value := apply.Command.(type) {
 	case *sessionproto.ApplyCommand_CreateMonitor:
-		if value.CreateMonitor == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		command = domain.NewCreateMonitor()
+		command, err = createMonitorFromProto(value.CreateMonitor)
 	case *sessionproto.ApplyCommand_CreateScreen:
-		if value.CreateScreen == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		command, err = domain.NewCreateScreen(domain.ObjectID(value.CreateScreen.MonitorId))
+		command, err = createScreenFromProto(value.CreateScreen)
 	case *sessionproto.ApplyCommand_ActivateScreen:
-		if value.ActivateScreen == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		command, err = domain.NewActivateScreen(
-			domain.ObjectID(value.ActivateScreen.MonitorId),
-			domain.ObjectID(value.ActivateScreen.ScreenId),
-		)
+		command, err = activateScreenFromProto(value.ActivateScreen)
 	case *sessionproto.ApplyCommand_RemoveScreen:
-		if value.RemoveScreen == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		command, err = domain.NewRemoveScreen(domain.ObjectID(value.RemoveScreen.ScreenId))
+		command, err = removeScreenFromProto(value.RemoveScreen)
 	case *sessionproto.ApplyCommand_RemoveMonitor:
-		if value.RemoveMonitor == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		command, err = domain.NewRemoveMonitor(domain.ObjectID(value.RemoveMonitor.MonitorId))
+		command, err = removeMonitorFromProto(value.RemoveMonitor)
 	case *sessionproto.ApplyCommand_SetOutputBindingHint:
-		if value.SetOutputBindingHint == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		command, err = domain.NewSetOutputBindingHint(
-			domain.ObjectID(value.SetOutputBindingHint.MonitorId),
-			bindingHintFromProto(value.SetOutputBindingHint.Hint),
-		)
+		command, err = setOutputBindingHintFromProto(value.SetOutputBindingHint)
 	case *sessionproto.ApplyCommand_CreateLeaf:
-		if value.CreateLeaf == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		command, err = domain.NewCreateLeaf(domain.ObjectID(value.CreateLeaf.ScreenId))
+		command, err = createLeafFromProto(value.CreateLeaf)
 	case *sessionproto.ApplyCommand_SplitLeaf:
-		if value.SplitLeaf == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		placement, placementErr := placementFromProto(value.SplitLeaf.Placement)
-		if placementErr != nil {
-			return domain.VersionedCommand{}, placementErr
-		}
-		command, err = domain.NewSplitLeaf(domain.ObjectID(value.SplitLeaf.TargetId), placement)
+		command, err = splitLeafFromProto(value.SplitLeaf)
 	case *sessionproto.ApplyCommand_ResizeSplit:
-		if value.ResizeSplit == nil || value.ResizeSplit.RatioTenThousandths > math.MaxUint16 {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		var ratio domain.SplitRatio
-		ratio, err = domain.NewSplitRatio(uint16(value.ResizeSplit.RatioTenThousandths))
-		if err == nil {
-			command, err = domain.NewResizeSplit(domain.ObjectID(value.ResizeSplit.SplitId), ratio)
-		}
+		command, err = resizeSplitFromProto(value.ResizeSplit)
 	case *sessionproto.ApplyCommand_SetFocusedLeaf:
-		if value.SetFocusedLeaf == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		command, err = domain.NewSetFocusedLeaf(
-			domain.ObjectID(value.SetFocusedLeaf.ScreenId),
-			domain.ObjectID(value.SetFocusedLeaf.LeafId),
-		)
+		command, err = setFocusedLeafFromProto(value.SetFocusedLeaf)
 	case *sessionproto.ApplyCommand_CloseLeaf:
-		if value.CloseLeaf == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		command, err = domain.NewCloseLeaf(domain.ObjectID(value.CloseLeaf.LeafId))
+		command, err = closeLeafFromProto(value.CloseLeaf)
 	case *sessionproto.ApplyCommand_MoveSubtree:
-		if value.MoveSubtree == nil {
-			return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
-		}
-		var destination domain.MoveDestination
-		destination, err = moveDestinationFromProto(value.MoveSubtree)
-		if err == nil {
-			command, err = domain.NewMoveSubtree(domain.ObjectID(value.MoveSubtree.SourceId), destination)
-		}
+		command, err = moveSubtreeFromProto(value.MoveSubtree)
 	default:
-		return domain.VersionedCommand{}, protocolConversionError(errInvalidProtocolCommand)
+		err = errInvalidProtocolCommand
 	}
 	if err != nil {
 		return domain.VersionedCommand{}, protocolConversionError(err)
 	}
 	return domain.VersionedCommand{ExpectedRevision: apply.ExpectedRevision, Command: command}, nil
+}
+
+func createMonitorFromProto(value *sessionproto.CreateMonitor) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	return domain.NewCreateMonitor(), nil
+}
+
+func createScreenFromProto(value *sessionproto.CreateScreen) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	return domain.NewCreateScreen(domain.ObjectID(value.MonitorId))
+}
+
+func activateScreenFromProto(value *sessionproto.ActivateScreen) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	return domain.NewActivateScreen(domain.ObjectID(value.MonitorId), domain.ObjectID(value.ScreenId))
+}
+
+func removeScreenFromProto(value *sessionproto.RemoveScreen) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	return domain.NewRemoveScreen(domain.ObjectID(value.ScreenId))
+}
+
+func removeMonitorFromProto(value *sessionproto.RemoveMonitor) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	return domain.NewRemoveMonitor(domain.ObjectID(value.MonitorId))
+}
+
+func setOutputBindingHintFromProto(value *sessionproto.SetOutputBindingHint) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	return domain.NewSetOutputBindingHint(domain.ObjectID(value.MonitorId), bindingHintFromProto(value.Hint))
+}
+
+func createLeafFromProto(value *sessionproto.CreateLeaf) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	return domain.NewCreateLeaf(domain.ObjectID(value.ScreenId))
+}
+
+func splitLeafFromProto(value *sessionproto.SplitLeaf) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	placement, err := placementFromProto(value.Placement)
+	if err != nil {
+		return nil, err
+	}
+	return domain.NewSplitLeaf(domain.ObjectID(value.TargetId), placement)
+}
+
+func resizeSplitFromProto(value *sessionproto.ResizeSplit) (domain.Command, error) {
+	if value == nil || value.RatioTenThousandths > math.MaxUint16 {
+		return nil, errInvalidProtocolCommand
+	}
+	ratio, err := domain.NewSplitRatio(uint16(value.RatioTenThousandths))
+	if err != nil {
+		return nil, err
+	}
+	return domain.NewResizeSplit(domain.ObjectID(value.SplitId), ratio)
+}
+
+func setFocusedLeafFromProto(value *sessionproto.SetFocusedLeaf) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	return domain.NewSetFocusedLeaf(domain.ObjectID(value.ScreenId), domain.ObjectID(value.LeafId))
+}
+
+func closeLeafFromProto(value *sessionproto.CloseLeaf) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	return domain.NewCloseLeaf(domain.ObjectID(value.LeafId))
+}
+
+func moveSubtreeFromProto(value *sessionproto.MoveSubtree) (domain.Command, error) {
+	if value == nil {
+		return nil, errInvalidProtocolCommand
+	}
+	destination, err := moveDestinationFromProto(value)
+	if err != nil {
+		return nil, err
+	}
+	return domain.NewMoveSubtree(domain.ObjectID(value.SourceId), destination)
 }
 
 func bindingHintFromProto(hint *sessionproto.OutputBindingHint) *domain.OutputBindingHint {

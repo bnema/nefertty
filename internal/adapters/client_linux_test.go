@@ -16,6 +16,35 @@ import (
 	"github.com/stretchr/testify/mock"
 )
 
+func TestProtocolClientDeadlineResetErrorsAreJoined(t *testing.T) {
+	tests := []struct {
+		name    string
+		primary error
+	}{
+		{name: "returns reset failure"},
+		{name: "preserves primary failure", primary: errUnexpectedResponse},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			socket, server, client := realSessionSocketPair(t)
+			t.Cleanup(func() { _ = socket.Close() })
+			t.Cleanup(func() { _ = client.Close() })
+			if err := server.Close(); err != nil {
+				t.Fatalf("close server connection: %v", err)
+			}
+			result := tt.primary
+			joinDeadlineResetError(server, &result)
+			if !errors.Is(result, net.ErrClosed) {
+				t.Fatalf("joined error = %v, want deadline reset failure", result)
+			}
+			if tt.primary != nil && !errors.Is(result, tt.primary) {
+				t.Fatalf("joined error = %v, want primary %v", result, tt.primary)
+			}
+		})
+	}
+}
+
 func TestProtocolClientExplicitRequestsAndProjection(t *testing.T) {
 	tests := []struct {
 		name string
@@ -79,7 +108,7 @@ func TestProtocolClientExplicitRequestsAndProjection(t *testing.T) {
 				go func() { clientErr <- client.Serve(clientCtx) }()
 				select {
 				case <-client.SyncComplete():
-				case <-time.After(10 * time.Second):
+				case <-time.After(2 * time.Second):
 					t.Fatal("client did not complete baseline")
 				}
 				if snapshot := client.Snapshot(); snapshot == nil || snapshot.Revision() != 8 {
@@ -122,7 +151,7 @@ func TestProtocolClientExplicitRequestsAndProjection(t *testing.T) {
 				}
 				for _, command := range commands {
 					t.Run(command.name, func(t *testing.T) {
-						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 						defer cancel()
 						revision, err := command.invoke(ctx)
 						if err != nil {
@@ -133,7 +162,7 @@ func TestProtocolClientExplicitRequestsAndProjection(t *testing.T) {
 						}
 					})
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
 				if err := client.WritePTY(ctx, 2, []byte("input")); err != nil {
 					t.Fatalf("WritePTY() error = %v", err)
@@ -153,7 +182,7 @@ func TestProtocolClientExplicitRequestsAndProjection(t *testing.T) {
 					if err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, context.Canceled) {
 						t.Fatalf("client Serve() error = %v", err)
 					}
-				case <-time.After(5 * time.Second):
+				case <-time.After(2 * time.Second):
 					t.Fatal("client Serve did not stop")
 				}
 
@@ -167,7 +196,7 @@ func TestProtocolClientExplicitRequestsAndProjection(t *testing.T) {
 				go func() { reconnectedErr <- reconnected.Serve(reconnectedCtx) }()
 				select {
 				case <-reconnected.SyncComplete():
-				case <-time.After(10 * time.Second):
+				case <-time.After(2 * time.Second):
 					t.Fatal("reconnected client did not complete baseline")
 				}
 				if snapshot := reconnected.Snapshot(); snapshot == nil || snapshot.Revision() != 9 {
@@ -183,7 +212,7 @@ func TestProtocolClientExplicitRequestsAndProjection(t *testing.T) {
 				}
 				select {
 				case <-reconnectedErr:
-				case <-time.After(5 * time.Second):
+				case <-time.After(2 * time.Second):
 					t.Fatal("reconnected Serve did not stop")
 				}
 
@@ -193,7 +222,7 @@ func TestProtocolClientExplicitRequestsAndProjection(t *testing.T) {
 				}
 				select {
 				case <-serveErr:
-				case <-time.After(5 * time.Second):
+				case <-time.After(2 * time.Second):
 					t.Fatal("server Serve did not stop")
 				}
 			},
@@ -689,7 +718,7 @@ func replayProjectionData(replay ports.PTYReplay) string {
 
 func dialProtocolClientUntilAdmitted(t *testing.T, clock ports.Clock) (*ProtocolClient, error) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(2 * time.Second)
 	for {
 		client, err := DialProtocolClient(context.Background(), clock)
 		if ports.RuntimeCodeOf(err) != ports.ClientBusy {

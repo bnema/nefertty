@@ -39,46 +39,61 @@ func listenSessionSocket() (*sessionSocket, error) {
 	if err != nil {
 		return nil, err
 	}
-	var existing unix.Stat_t
-	err = unix.Fstatat(dirFD, sessionSocketFilename, &existing, unix.AT_SYMLINK_NOFOLLOW)
-	if err != nil && !errors.Is(err, unix.ENOENT) {
+	existing, exists, err := existingSessionSocket(dirFD)
+	if err != nil {
 		return nil, ports.NewError(ports.UnsafePath, closeUnixFD(dirFD, err))
 	}
-	if err == nil && (existing.Mode&unix.S_IFMT != unix.S_IFSOCK ||
-		existing.Uid != uint32(os.Geteuid()) ||
-		existing.Mode&0o777 != 0o600) {
-		return nil, ports.NewError(ports.UnsafePath, closeUnixFD(dirFD, errUnsafePath))
-	}
-
 	bindPath := fmt.Sprintf("/proc/self/fd/%d/%s", dirFD, sessionSocketFilename)
-	if err == nil {
-		existingFD, existingIdentity, descriptorErr := openPathDescriptorAt(dirFD, sessionSocketFilename)
-		if descriptorErr != nil {
-			return nil, ports.NewError(ports.UnsafePath, closeUnixFD(dirFD, descriptorErr))
-		}
-		if existingIdentity != identityFromStat(&existing) {
-			cause := closeUnixFD(existingFD, errUnsafePath)
-			return nil, ports.NewError(ports.UnsafePath, closeUnixFD(dirFD, cause))
-		}
-		live, probeErr := probeSessionSocket(bindPath)
-		if probeErr != nil {
-			cause := closeUnixFD(existingFD, probeErr)
-			return nil, ports.NewError(ports.UnsafePath, closeUnixFD(dirFD, cause))
-		}
-		if live {
-			cause := closeUnixFD(existingFD, errSessionSocketInUse)
-			return nil, ports.NewError(ports.OpenFailed, closeUnixFD(dirFD, cause))
-		}
-		unlinked, unlinkErr := unlinkPathAtIfSame(dirFD, sessionSocketFilename, existingIdentity)
-		if unlinkErr != nil || !unlinked {
-			cause := closeUnixFD(existingFD, errors.Join(errUnsafePath, unlinkErr))
-			return nil, ports.NewError(ports.UnsafePath, closeUnixFD(dirFD, cause))
-		}
-		if closeErr := unix.Close(existingFD); closeErr != nil {
-			return nil, ports.NewError(ports.UnsafePath, closeUnixFD(dirFD, closeErr))
+	if exists {
+		if err := removeStaleSessionSocket(dirFD, bindPath, existing); err != nil {
+			code := ports.UnsafePath
+			if errors.Is(err, errSessionSocketInUse) {
+				code = ports.OpenFailed
+			}
+			return nil, ports.NewError(code, closeUnixFD(dirFD, err))
 		}
 	}
+	return bindSessionSocket(dirFD, bindPath)
+}
 
+func existingSessionSocket(dirFD int) (unix.Stat_t, bool, error) {
+	var existing unix.Stat_t
+	err := unix.Fstatat(dirFD, sessionSocketFilename, &existing, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, unix.ENOENT) {
+		return unix.Stat_t{}, false, nil
+	}
+	if err != nil {
+		return unix.Stat_t{}, false, err
+	}
+	if existing.Mode&unix.S_IFMT != unix.S_IFSOCK || existing.Uid != uint32(os.Geteuid()) || existing.Mode&0o777 != 0o600 {
+		return unix.Stat_t{}, false, errUnsafePath
+	}
+	return existing, true, nil
+}
+
+func removeStaleSessionSocket(dirFD int, bindPath string, existing unix.Stat_t) error {
+	existingFD, existingIdentity, err := openPathDescriptorAt(dirFD, sessionSocketFilename)
+	if err != nil {
+		return err
+	}
+	if existingIdentity != identityFromStat(&existing) {
+		return closeUnixFD(existingFD, errUnsafePath)
+	}
+	live, err := probeSessionSocket(bindPath)
+	if err != nil {
+		return closeUnixFD(existingFD, err)
+	}
+	if live {
+		return closeUnixFD(existingFD, errSessionSocketInUse)
+	}
+	unlinked, err := unlinkPathAtIfSame(dirFD, sessionSocketFilename, existingIdentity)
+	if err != nil || !unlinked {
+		return closeUnixFD(existingFD, errors.Join(errUnsafePath, err))
+	}
+	return unix.Close(existingFD)
+}
+
+func bindSessionSocket(dirFD int, bindPath string) (*sessionSocket, error) {
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: bindPath, Net: "unix"})
 	if err != nil {
 		return nil, ports.NewError(ports.OpenFailed, closeUnixFD(dirFD, err))
@@ -86,23 +101,33 @@ func listenSessionSocket() (*sessionSocket, error) {
 	listener.SetUnlinkOnClose(false)
 	socketFD, owned, err := openPathDescriptorAt(dirFD, sessionSocketFilename)
 	if err != nil {
-		if closeErr := listener.Close(); closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-		return nil, ports.NewError(ports.UnsafePath, closeUnixFD(dirFD, err))
+		return nil, closeUnownedSessionListener(listener, dirFD, err)
 	}
 	if err = unix.Fchmodat(dirFD, sessionSocketFilename, 0o600, 0); err != nil {
 		return nil, closeSessionSocketAfterError(listener, dirFD, socketFD, err)
 	}
-	var stat unix.Stat_t
-	if err = unix.Fstatat(dirFD, sessionSocketFilename, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil ||
-		identityFromStat(&stat) != owned ||
-		stat.Mode&unix.S_IFMT != unix.S_IFSOCK ||
-		stat.Uid != uint32(os.Geteuid()) ||
-		stat.Mode&0o777 != 0o600 {
-		return nil, closeSessionSocketAfterError(listener, dirFD, socketFD, errors.Join(errUnsafePath, err))
+	if err := validateBoundSessionSocket(dirFD, owned); err != nil {
+		return nil, closeSessionSocketAfterError(listener, dirFD, socketFD, err)
 	}
 	return &sessionSocket{listener: listener, dirFD: dirFD, socketFD: socketFD}, nil
+}
+
+func closeUnownedSessionListener(listener *net.UnixListener, dirFD int, cause error) error {
+	if closeErr := listener.Close(); closeErr != nil {
+		cause = errors.Join(cause, closeErr)
+	}
+	return ports.NewError(ports.UnsafePath, closeUnixFD(dirFD, cause))
+}
+
+func validateBoundSessionSocket(dirFD int, owned pathIdentity) error {
+	var stat unix.Stat_t
+	if err := unix.Fstatat(dirFD, sessionSocketFilename, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return errors.Join(errUnsafePath, err)
+	}
+	if identityFromStat(&stat) != owned || stat.Mode&unix.S_IFMT != unix.S_IFSOCK || stat.Uid != uint32(os.Geteuid()) || stat.Mode&0o777 != 0o600 {
+		return errUnsafePath
+	}
+	return nil
 }
 
 func peerUID(conn *net.UnixConn) (uint32, error) {

@@ -36,80 +36,95 @@ func writeSessionBaseline(
 	}
 
 	if hasCapability(capabilities, sessionproto.Capability_PTY_IO) {
-		statuses := baseline.Statuses()
-		sort.Slice(statuses, func(first, second int) bool { return statuses[first].PTYID < statuses[second].PTYID })
-		var previousStatusPTYID uint64
-		for _, status := range statuses {
-			if !status.LeafID.Valid() || !status.PTYID.Valid() || !status.Size.Valid() || status.PID <= 0 || status.PGID <= 0 ||
-				uint64(status.PTYID) == previousStatusPTYID {
-				return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
-			}
-			previousStatusPTYID = uint64(status.PTYID)
-			envelope := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_PtyStatus{PtyStatus: &sessionproto.PTYStatus{
-				LeafId: uint64(status.LeafID),
-				PtyId:  uint64(status.PTYID),
-				Pid:    int64(status.PID),
-				Pgid:   int64(status.PGID),
-				Rows:   uint32(status.Size.Rows),
-				Cols:   uint32(status.Size.Cols),
-			}}}
-			if err := writeProtocolEnvelope(ctx, writer, envelope); err != nil {
-				return err
-			}
+		if err := writeBaselineStatuses(ctx, writer, baseline.Statuses()); err != nil {
+			return err
 		}
 	}
-
 	if hasCapability(capabilities, sessionproto.Capability_RAW_REPLAY) {
-		replays := baseline.Replays()
-		sort.Slice(replays, func(first, second int) bool { return replays[first].PTYID < replays[second].PTYID })
-		var replayBytes uint64
-		var previousReplayPTYID uint64
-		for _, replay := range replays {
-			span := replay.NextOffset - replay.FirstOffset
-			if !replay.PTYID.Valid() || uint64(replay.PTYID) == previousReplayPTYID || replay.FirstOffset > replay.NextOffset ||
-				span > ports.MaxReplayPTYBytes || replayBytes > ports.MaxReplayPinnedBytes-span {
-				return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
-			}
-			previousReplayPTYID = uint64(replay.PTYID)
-			replayBytes += span
-			begin := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_ReplayBegin{ReplayBegin: &sessionproto.ReplayBegin{
-				PtyId:       uint64(replay.PTYID),
-				FirstOffset: replay.FirstOffset,
-				NextOffset:  replay.NextOffset,
-				Truncated:   replay.Truncated,
-			}}}
-			if err := writeProtocolEnvelope(ctx, writer, begin); err != nil {
-				return err
-			}
-			lastOffset := replay.FirstOffset
-			for _, chunk := range replay.Chunks {
-				if len(chunk.Data) == 0 || len(chunk.Data) > ports.MaxPTYChunkBytes || chunk.Offset != lastOffset ||
-					chunk.Offset > replay.NextOffset || uint64(len(chunk.Data)) > replay.NextOffset-chunk.Offset {
-					return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
-				}
-				output := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_PtyOutput{PtyOutput: &sessionproto.PTYOutput{
-					PtyId:  uint64(replay.PTYID),
-					Offset: chunk.Offset,
-					Data:   chunk.Data,
-				}}}
-				if err := writeProtocolEnvelope(ctx, writer, output); err != nil {
-					return err
-				}
-				lastOffset += uint64(len(chunk.Data))
-			}
-			if lastOffset != replay.NextOffset {
-				return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
-			}
-			end := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_ReplayEnd{ReplayEnd: &sessionproto.ReplayEnd{PtyId: uint64(replay.PTYID)}}}
-			if err := writeProtocolEnvelope(ctx, writer, end); err != nil {
-				return err
-			}
+		if err := writeBaselineReplays(ctx, writer, baseline.Replays()); err != nil {
+			return err
 		}
 	}
-
 	return writeProtocolEnvelope(ctx, writer, &sessionproto.ServerEnvelope{
 		Body: &sessionproto.ServerEnvelope_SyncComplete{SyncComplete: &sessionproto.SyncComplete{EventSequence: barrier}},
 	})
+}
+
+func writeBaselineStatuses(ctx context.Context, writer io.Writer, statuses []ports.PTYStatus) error {
+	sort.Slice(statuses, func(first, second int) bool { return statuses[first].PTYID < statuses[second].PTYID })
+	var previousPTYID uint64
+	for _, status := range statuses {
+		if !status.LeafID.Valid() || !status.PTYID.Valid() || !status.Size.Valid() || status.PID <= 0 || status.PGID <= 0 || uint64(status.PTYID) == previousPTYID {
+			return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
+		}
+		previousPTYID = uint64(status.PTYID)
+		envelope := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_PtyStatus{PtyStatus: &sessionproto.PTYStatus{
+			LeafId: uint64(status.LeafID), PtyId: uint64(status.PTYID), Pid: int64(status.PID), Pgid: int64(status.PGID),
+			Rows: uint32(status.Size.Rows), Cols: uint32(status.Size.Cols),
+		}}}
+		if err := writeProtocolEnvelope(ctx, writer, envelope); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeBaselineReplays(ctx context.Context, writer io.Writer, replays []ports.PTYReplay) error {
+	sort.Slice(replays, func(first, second int) bool { return replays[first].PTYID < replays[second].PTYID })
+	var replayBytes, previousPTYID uint64
+	for _, replay := range replays {
+		span := replay.NextOffset - replay.FirstOffset
+		if !validBaselineReplay(replay, previousPTYID, replayBytes, span) {
+			return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
+		}
+		previousPTYID = uint64(replay.PTYID)
+		replayBytes += span
+		if err := writeBaselineReplay(ctx, writer, replay); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validBaselineReplay(replay ports.PTYReplay, previousPTYID, replayBytes, span uint64) bool {
+	return replay.PTYID.Valid() && uint64(replay.PTYID) != previousPTYID && replay.FirstOffset <= replay.NextOffset &&
+		span <= ports.MaxReplayPTYBytes && replayBytes <= ports.MaxReplayPinnedBytes-span
+}
+
+func writeBaselineReplay(ctx context.Context, writer io.Writer, replay ports.PTYReplay) error {
+	begin := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_ReplayBegin{ReplayBegin: &sessionproto.ReplayBegin{
+		PtyId: uint64(replay.PTYID), FirstOffset: replay.FirstOffset, NextOffset: replay.NextOffset, Truncated: replay.Truncated,
+	}}}
+	if err := writeProtocolEnvelope(ctx, writer, begin); err != nil {
+		return err
+	}
+	lastOffset, err := writeBaselineReplayChunks(ctx, writer, replay)
+	if err != nil {
+		return err
+	}
+	if lastOffset != replay.NextOffset {
+		return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
+	}
+	end := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_ReplayEnd{ReplayEnd: &sessionproto.ReplayEnd{PtyId: uint64(replay.PTYID)}}}
+	return writeProtocolEnvelope(ctx, writer, end)
+}
+
+func writeBaselineReplayChunks(ctx context.Context, writer io.Writer, replay ports.PTYReplay) (uint64, error) {
+	lastOffset := replay.FirstOffset
+	for _, chunk := range replay.Chunks {
+		if len(chunk.Data) == 0 || len(chunk.Data) > ports.MaxPTYChunkBytes || chunk.Offset != lastOffset ||
+			chunk.Offset > replay.NextOffset || uint64(len(chunk.Data)) > replay.NextOffset-chunk.Offset {
+			return 0, ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidSessionEvent)
+		}
+		output := &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_PtyOutput{PtyOutput: &sessionproto.PTYOutput{
+			PtyId: uint64(replay.PTYID), Offset: chunk.Offset, Data: chunk.Data,
+		}}}
+		if err := writeProtocolEnvelope(ctx, writer, output); err != nil {
+			return 0, err
+		}
+		lastOffset += uint64(len(chunk.Data))
+	}
+	return lastOffset, nil
 }
 
 func writeProtocolEnvelope(ctx context.Context, writer io.Writer, envelope *sessionproto.ServerEnvelope) error {

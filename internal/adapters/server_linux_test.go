@@ -66,7 +66,7 @@ func TestProtocolServerHandshakeCorrelationBusyAndRecovery(t *testing.T) {
 				readUntilSyncComplete(t, firstReader, 41)
 
 				second := dialRawProtocol(t, runtimeDir)
-				defer second.Close()
+				defer func() { _ = second.Close() }()
 				writeRawHello(t, second, 1)
 				busy := &sessionproto.ServerEnvelope{}
 				if err := sessionproto.NewReader(second).Read(busy); err != nil {
@@ -97,7 +97,7 @@ func TestProtocolServerHandshakeCorrelationBusyAndRecovery(t *testing.T) {
 				_ = first.Close()
 
 				third, thirdReader, thirdWelcome := dialUntilProtocolWelcome(t, runtimeDir)
-				defer third.Close()
+				defer func() { _ = third.Close() }()
 				if thirdWelcome.GetWelcome().ServerGeneration <= welcome.GetWelcome().ServerGeneration {
 					t.Fatalf("generation did not advance: first=%d third=%d", welcome.GetWelcome().ServerGeneration, thirdWelcome.GetWelcome().ServerGeneration)
 				}
@@ -112,7 +112,7 @@ func TestProtocolServerHandshakeCorrelationBusyAndRecovery(t *testing.T) {
 					if err != nil && !errors.Is(err, context.Canceled) {
 						t.Fatalf("Serve() error = %v", err)
 					}
-				case <-time.After(5 * time.Second):
+				case <-time.After(2 * time.Second):
 					t.Fatal("Serve did not stop")
 				}
 				if _, err := os.Lstat(filepath.Join(runtimeDir, "nefertty", sessionSocketFilename)); err != nil {
@@ -130,6 +130,75 @@ func TestProtocolServerHandshakeCorrelationBusyAndRecovery(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, tt.run)
+	}
+}
+
+func TestProtocolServerJoinsSubscriptionCloseErrors(t *testing.T) {
+	closeFailure := errors.New("subscription close failed")
+	tests := []struct {
+		name              string
+		request           *sessionproto.ClientEnvelope
+		wantProtocolError bool
+	}{
+		{
+			name:    "returns close failure after clean disconnect",
+			request: &sessionproto.ClientEnvelope{RequestId: 2, Body: &sessionproto.ClientEnvelope_Disconnect{Disconnect: &sessionproto.Disconnect{}}},
+		},
+		{
+			name:              "preserves protocol failure while joining close failure",
+			request:           &sessionproto.ClientEnvelope{RequestId: 1, Body: &sessionproto.ClientEnvelope_Ping{Ping: &sessionproto.Ping{Nonce: []byte("duplicate")}}},
+			wantProtocolError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state := emptyProtocolState(t, 1)
+			baseline := portsmocks.NewMockPTYBaseline(t)
+			baseline.EXPECT().Statuses().Return(nil).Once()
+			baseline.EXPECT().Replays().Return(nil).Once()
+			baseline.EXPECT().Release().Once()
+			events := make(chan ports.SessionEvent)
+			subscription := portsmocks.NewMockSessionSubscription(t)
+			subscription.EXPECT().PTYs().Return(baseline).Once()
+			subscription.EXPECT().State().Return(state).Once()
+			subscription.EXPECT().Barrier().Return(uint64(0)).Once()
+			subscription.EXPECT().Events().Return((<-chan ports.SessionEvent)(events)).Once()
+			subscription.EXPECT().Close().Return(closeFailure).Once()
+			service := portsmocks.NewMockSessionService(t)
+			service.EXPECT().Subscribe(mock.Anything).Return(subscription, nil).Once()
+			server := &ProtocolServer{service: service, clock: quietProtocolClock(t), handshakeTime: time.Second}
+
+			socket, serverConn, clientConn := realSessionSocketPair(t)
+			t.Cleanup(func() { _ = socket.Close() })
+			t.Cleanup(func() { _ = serverConn.Close() })
+			t.Cleanup(func() { _ = clientConn.Close() })
+			if err := clientConn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatalf("set client deadline: %v", err)
+			}
+			result := make(chan error, 1)
+			go func() { result <- server.handleConnection(context.Background(), serverConn, func() {}) }()
+
+			writeRawHello(t, clientConn, 1)
+			reader := sessionproto.NewReader(clientConn)
+			readUntilWelcome(t, reader)
+			readUntilSyncComplete(t, reader, 0)
+			if err := sessionproto.Write(clientConn, tt.request); err != nil {
+				t.Fatalf("write terminating request: %v", err)
+			}
+
+			select {
+			case err := <-result:
+				if !errors.Is(err, closeFailure) {
+					t.Fatalf("handleConnection() error = %v, want joined close failure", err)
+				}
+				if got := ports.RuntimeCodeOf(err) == ports.ProtocolViolation; got != tt.wantProtocolError {
+					t.Fatalf("protocol failure = %v, want %v (err=%v)", got, tt.wantProtocolError, err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("handleConnection did not return")
+			}
+		})
 	}
 }
 
@@ -165,7 +234,7 @@ func TestProtocolServerBoundsIdleHandshakes(t *testing.T) {
 			waitForProtocolConnectionCount(t, server, ports.MaxPendingHandshakes, tt.handshakeTimeout)
 
 			extra := dialRawProtocol(t, runtimeDir)
-			defer extra.Close()
+			defer func() { _ = extra.Close() }()
 			if err := extra.SetReadDeadline(time.Now().Add(tt.handshakeTimeout / 2)); err != nil {
 				t.Fatal(err)
 			}
@@ -196,7 +265,7 @@ func TestProtocolServerBoundsIdleHandshakes(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Serve() error = %v", err)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(2 * time.Second):
 				t.Fatal("Serve did not stop")
 			}
 		})
@@ -436,14 +505,14 @@ func TestProtocolServerDisconnectsOverflowingClientAndKeepsServing(t *testing.T)
 				writeRawHello(t, slow, 1)
 				select {
 				case <-released:
-				case <-time.After(10 * time.Second):
+				case <-time.After(2 * time.Second):
 					_ = slow.Close()
 					t.Fatal("overflow did not release pinned baseline")
 				}
 				_ = slow.Close()
 
 				next, reader, welcome := dialUntilProtocolWelcome(t, runtimeDir)
-				defer next.Close()
+				defer func() { _ = next.Close() }()
 				if welcome.GetWelcome() == nil {
 					t.Fatalf("reconnect response = %#v", welcome)
 				}
@@ -455,7 +524,7 @@ func TestProtocolServerDisconnectsOverflowingClientAndKeepsServing(t *testing.T)
 				}
 				select {
 				case <-serveErr:
-				case <-time.After(5 * time.Second):
+				case <-time.After(2 * time.Second):
 					t.Fatal("Serve did not stop after overflow recovery")
 				}
 			},
@@ -535,11 +604,11 @@ func triggeredClientHeartbeatClock(t *testing.T) *portsmocks.MockClock {
 func dialRawProtocol(t *testing.T, runtimeDir string) *net.UnixConn {
 	t.Helper()
 	path := filepath.Join(runtimeDir, "nefertty", sessionSocketFilename)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(2 * time.Second)
 	for {
 		conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
 		if err == nil {
-			if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
 			return conn
@@ -552,7 +621,7 @@ func dialRawProtocol(t *testing.T, runtimeDir string) *net.UnixConn {
 
 func dialUntilProtocolWelcome(t *testing.T, runtimeDir string) (*net.UnixConn, *sessionproto.Reader, *sessionproto.ServerEnvelope) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(2 * time.Second)
 	for {
 		conn := dialRawProtocol(t, runtimeDir)
 		writeRawHello(t, conn, 1)

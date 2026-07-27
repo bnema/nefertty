@@ -423,7 +423,7 @@ func chownSocketToDifferentUID(t *testing.T, path string) {
 	}
 	if err := os.Chown(path, uid, int(stat.Gid)); err != nil {
 		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
-			t.Skipf("cannot chown socket to different UID: %v", err)
+			t.Skipf("CAP_CHOWN unavailable: cannot chown socket to different UID: %v", err)
 		}
 		t.Fatalf("chown socket to different UID: %v", err)
 	}

@@ -4,7 +4,6 @@ package adapters
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"io"
 	"net"
@@ -183,293 +182,91 @@ func (s *ProtocolServer) reserveHandshake() bool {
 
 func (s *ProtocolServer) releaseHandshake() { <-s.handshakeSlots }
 
-func (s *ProtocolServer) handleConnection(parent context.Context, conn *net.UnixConn, releaseHandshake func()) error {
-	if err := conn.SetDeadline(time.Now().Add(s.handshakeTime)); err != nil {
-		return err
-	}
-	if err := validateSessionPeer(conn); err != nil {
-		return err
-	}
-	reader := sessionproto.NewReader(conn)
-	first := &sessionproto.ClientEnvelope{}
-	if err := reader.Read(first); err != nil {
-		return err
-	}
-	hello := first.GetHello()
-	if first.RequestId == 0 || hello == nil {
-		_ = writeRequestError(conn, first.RequestId, ports.ProtocolViolation)
-		return ports.NewRuntimeError(ports.ProtocolViolation, errInvalidHello)
-	}
-	capabilities, err := validateHello(hello)
-	if err != nil {
-		_ = writeRequestError(conn, first.RequestId, ports.ProtocolViolation)
-		return err
-	}
-	if err := conn.SetDeadline(noDeadline()); err != nil {
-		return err
-	}
-	releaseHandshake()
-	generation, admitted := s.claimClient(conn)
-	if !admitted {
-		return sessionproto.Write(conn, &sessionproto.ServerEnvelope{
-			ResponseTo: first.RequestId,
-			Body:       &sessionproto.ServerEnvelope_Busy{Busy: &sessionproto.Busy{}},
-		})
-	}
-	defer s.releaseClient(conn, generation)
-
-	subscription, err := s.service.Subscribe(parent)
-	if err != nil {
-		code := ports.RuntimeCodeOf(err)
-		if code == 0 {
-			code = ports.RuntimeRecoveryRequired
-		}
-		_ = writeNegotiatedRequestError(conn, first.RequestId, code, capabilities)
-		return err
-	}
-	if subscription == nil {
-		return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidRequest)
-	}
-	defer subscription.Close()
-	baseline := subscription.PTYs()
-	if baseline == nil {
-		return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidRequest)
-	}
-	var releaseBaselineOnce sync.Once
-	releaseBaseline := func() { releaseBaselineOnce.Do(baseline.Release) }
-	defer releaseBaseline()
-	state := subscription.State()
-	barrier := subscription.Barrier()
-	events := subscription.Events()
-
-	serverNonce := make([]byte, 16)
-	if _, err := rand.Read(serverNonce); err != nil {
-		return ports.NewRuntimeError(ports.RuntimeInvariant, err)
-	}
-	welcome := &sessionproto.ServerEnvelope{
-		ResponseTo: first.RequestId,
-		Body: &sessionproto.ServerEnvelope_Welcome{Welcome: &sessionproto.Welcome{
-			ProtocolMajor:    protocolMajor,
-			ProtocolMinor:    protocolMinor,
-			ServerNonce:      serverNonce,
-			ServerGeneration: generation,
-			Capabilities:     append([]sessionproto.Capability(nil), capabilities...),
-		}},
-	}
-
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	queue := newLiveQueue(ports.MaxClientMessages, ports.MaxClientPayload)
-	results := make(chan error, 4)
-	activity := make(chan struct{}, 1)
-	var workers sync.WaitGroup
-	finish := func(err error) {
-		select {
-		case results <- err:
-		default:
-		}
-	}
-	workers.Add(4)
-	go func() {
-		defer workers.Done()
-		if err := sessionproto.Write(conn, welcome); err != nil {
-			finish(err)
-			return
-		}
-		if err := writeSessionBaseline(ctx, conn, state, baseline, barrier, capabilities); err != nil {
-			finish(err)
-			return
-		}
-		releaseBaseline()
-		for {
-			frame, err := queue.Pop(ctx)
-			if err != nil {
-				finish(err)
-				return
-			}
-			if err := writeWire(conn, frame); err != nil {
-				finish(err)
-				return
-			}
-		}
-	}()
-	go func() {
-		defer workers.Done()
-		sequence := newLiveEventSequence(barrier)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case event, open := <-events:
-				if !open {
-					finish(errSubscriptionClosed)
-					return
-				}
-				err := sequence.Accept(event.Sequence)
-				var frames []*sessionproto.ServerEnvelope
-				if err == nil {
-					frames, err = sessionEventFrames(event, capabilities)
-				}
-				if err == nil && len(frames) != 0 {
-					err = enqueueServerEnvelopes(queue, frames)
-				}
-				if err != nil {
-					finish(err)
-					return
-				}
-			}
-		}
-	}()
-	go func() {
-		defer workers.Done()
-		finish(s.readClientRequests(ctx, reader, queue, capabilities, first.RequestId, activity))
-	}()
-	go func() {
-		defer workers.Done()
-		finish(s.watchHeartbeat(ctx, activity))
-	}()
-
-	result := <-results
-	cancel()
-	queue.Close(result)
-	// Unblock server-owned reads and writes without publishing EOF to the peer.
-	// The caller closes the socket only after subscription/pin cleanup and the
-	// generation-checked active slot release have run.
-	_ = conn.SetDeadline(time.Now())
-	workers.Wait()
-	if errors.Is(result, io.EOF) || errors.Is(result, net.ErrClosed) || errors.Is(result, context.Canceled) || errors.Is(result, errLiveQueueClosed) {
-		return nil
-	}
-	return result
-}
-
-func (s *ProtocolServer) readClientRequests(
-	ctx context.Context,
-	reader *sessionproto.Reader,
-	queue *liveQueue,
-	capabilities []sessionproto.Capability,
-	helloRequestID uint64,
-	activity chan<- struct{},
-) error {
-	requestIDs, err := newRequestIDSequence(helloRequestID)
-	if err != nil {
-		return err
-	}
-	for {
-		envelope := &sessionproto.ClientEnvelope{}
-		if err := reader.Read(envelope); err != nil {
-			return err
-		}
-		if err := requestIDs.Accept(envelope.RequestId); err != nil {
-			return err
-		}
-		select {
-		case activity <- struct{}{}:
-		default:
-		}
-		response, disconnect, fatal := s.dispatchRequest(ctx, envelope, capabilities)
-		if response != nil {
-			requestCapability, err := clientRequestCapability(envelope)
-			if err != nil {
-				return err
-			}
-			if err := validateServerResponseCapability(response, capabilities, requestCapability); err != nil {
-				return err
-			}
-			response.ResponseTo = envelope.RequestId
-			if err := enqueueServerEnvelopes(queue, []*sessionproto.ServerEnvelope{response}); err != nil {
-				return err
-			}
-		}
-		if fatal != nil {
-			return fatal
-		}
-		if disconnect {
-			return nil
-		}
-	}
-}
-
 func (s *ProtocolServer) dispatchRequest(ctx context.Context, envelope *sessionproto.ClientEnvelope, capabilities []sessionproto.Capability) (*sessionproto.ServerEnvelope, bool, error) {
 	switch body := envelope.Body.(type) {
 	case *sessionproto.ClientEnvelope_ApplyCommand:
-		if !hasCapability(capabilities, sessionproto.Capability_SESSION_COMMANDS) {
-			return requestError(ports.ProtocolViolation), false, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
-		}
-		command, err := commandFromProto(body.ApplyCommand)
-		if err != nil {
-			return requestError(ports.ProtocolViolation), false, err
-		}
-		state, err := s.service.Apply(ctx, command)
-		if err != nil {
-			if code := ports.CodeOf(err); code != "" {
-				return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_CommandResult{CommandResult: &sessionproto.CommandResult{ErrorCode: string(code)}}}, false, nil
-			}
-			code := ports.RuntimeCodeOf(err)
-			if code == 0 {
-				code = ports.RuntimeInvariant
-			}
-			return requestError(code), false, nil
-		}
-		if state.Snapshot == nil {
-			return requestError(ports.RuntimeInvariant), false, nil
-		}
-		return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_CommandResult{CommandResult: &sessionproto.CommandResult{Revision: state.Snapshot.Revision()}}}, false, nil
+		return s.dispatchApplyCommand(ctx, body.ApplyCommand, capabilities)
 	case *sessionproto.ClientEnvelope_WritePty:
-		if !hasCapability(capabilities, sessionproto.Capability_PTY_IO) || body.WritePty == nil || body.WritePty.PtyId == 0 || len(body.WritePty.Data) == 0 || len(body.WritePty.Data) > ports.MaxPTYChunkBytes {
-			return requestError(ports.ProtocolViolation), false, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
-		}
-		if err := s.service.WritePTY(ctx, domain.ObjectID(body.WritePty.PtyId), body.WritePty.Data); err != nil {
-			return requestErrorCode(err), false, nil
-		}
-		return commandSuccess(), false, nil
+		return s.dispatchWritePTY(ctx, body.WritePty, capabilities)
 	case *sessionproto.ClientEnvelope_ResizePty:
-		if !hasCapability(capabilities, sessionproto.Capability_PTY_IO) || body.ResizePty == nil || body.ResizePty.PtyId == 0 {
-			return requestError(ports.ProtocolViolation), false, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
-		}
-		size, err := ports.NewPTYSize(body.ResizePty.Rows, body.ResizePty.Cols)
-		if err != nil {
-			return requestError(ports.ProtocolViolation), false, err
-		}
-		if err := s.service.ResizePTY(ctx, domain.ObjectID(body.ResizePty.PtyId), size); err != nil {
-			return requestErrorCode(err), false, nil
-		}
-		return commandSuccess(), false, nil
+		return s.dispatchResizePTY(ctx, body.ResizePty, capabilities)
 	case *sessionproto.ClientEnvelope_Ping:
-		if body.Ping == nil || len(body.Ping.Nonce) == 0 || len(body.Ping.Nonce) > maxHandshakeNonceBytes {
-			return requestError(ports.ProtocolViolation), false, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
-		}
-		return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_Pong{Pong: &sessionproto.Pong{Nonce: append([]byte(nil), body.Ping.Nonce...)}}}, false, nil
+		return dispatchPing(body.Ping)
 	case *sessionproto.ClientEnvelope_Disconnect:
-		if body.Disconnect == nil {
-			return nil, false, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
-		}
-		return nil, true, nil
+		return dispatchDisconnect(body.Disconnect)
 	default:
-		return requestError(ports.ProtocolViolation), false, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
+		return invalidProtocolRequest()
 	}
 }
 
-func (s *ProtocolServer) watchHeartbeat(ctx context.Context, activity <-chan struct{}) error {
-	timer := s.clock.NewTimer(ports.HeartbeatTimeout)
-	if timer == nil {
-		return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidRequest)
+func (s *ProtocolServer) dispatchApplyCommand(ctx context.Context, apply *sessionproto.ApplyCommand, capabilities []sessionproto.Capability) (*sessionproto.ServerEnvelope, bool, error) {
+	if !hasCapability(capabilities, sessionproto.Capability_SESSION_COMMANDS) {
+		return invalidProtocolRequest()
 	}
-	defer func() { timer.Stop() }()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C():
-			return ports.NewRuntimeError(ports.ProtocolViolation, errHeartbeatExpired)
-		case <-activity:
-			timer.Stop()
-			timer = s.clock.NewTimer(ports.HeartbeatTimeout)
-			if timer == nil {
-				return ports.NewRuntimeError(ports.RuntimeInvariant, errInvalidRequest)
-			}
-		}
+	command, err := commandFromProto(apply)
+	if err != nil {
+		return requestError(ports.ProtocolViolation), false, err
 	}
+	state, err := s.service.Apply(ctx, command)
+	if err != nil {
+		return applyCommandError(err), false, nil
+	}
+	if state.Snapshot == nil {
+		return requestError(ports.RuntimeInvariant), false, nil
+	}
+	result := &sessionproto.CommandResult{Revision: state.Snapshot.Revision()}
+	return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_CommandResult{CommandResult: result}}, false, nil
+}
+
+func applyCommandError(err error) *sessionproto.ServerEnvelope {
+	if code := ports.CodeOf(err); code != "" {
+		result := &sessionproto.CommandResult{ErrorCode: string(code)}
+		return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_CommandResult{CommandResult: result}}
+	}
+	return requestErrorCode(err)
+}
+
+func (s *ProtocolServer) dispatchWritePTY(ctx context.Context, write *sessionproto.WritePTY, capabilities []sessionproto.Capability) (*sessionproto.ServerEnvelope, bool, error) {
+	if !hasCapability(capabilities, sessionproto.Capability_PTY_IO) || write == nil || write.PtyId == 0 || len(write.Data) == 0 || len(write.Data) > ports.MaxPTYChunkBytes {
+		return invalidProtocolRequest()
+	}
+	if err := s.service.WritePTY(ctx, domain.ObjectID(write.PtyId), write.Data); err != nil {
+		return requestErrorCode(err), false, nil
+	}
+	return commandSuccess(), false, nil
+}
+
+func (s *ProtocolServer) dispatchResizePTY(ctx context.Context, resize *sessionproto.ResizePTY, capabilities []sessionproto.Capability) (*sessionproto.ServerEnvelope, bool, error) {
+	if !hasCapability(capabilities, sessionproto.Capability_PTY_IO) || resize == nil || resize.PtyId == 0 {
+		return invalidProtocolRequest()
+	}
+	size, err := ports.NewPTYSize(resize.Rows, resize.Cols)
+	if err != nil {
+		return requestError(ports.ProtocolViolation), false, err
+	}
+	if err := s.service.ResizePTY(ctx, domain.ObjectID(resize.PtyId), size); err != nil {
+		return requestErrorCode(err), false, nil
+	}
+	return commandSuccess(), false, nil
+}
+
+func dispatchPing(ping *sessionproto.Ping) (*sessionproto.ServerEnvelope, bool, error) {
+	if ping == nil || len(ping.Nonce) == 0 || len(ping.Nonce) > maxHandshakeNonceBytes {
+		return invalidProtocolRequest()
+	}
+	pong := &sessionproto.Pong{Nonce: append([]byte(nil), ping.Nonce...)}
+	return &sessionproto.ServerEnvelope{Body: &sessionproto.ServerEnvelope_Pong{Pong: pong}}, false, nil
+}
+
+func dispatchDisconnect(disconnect *sessionproto.Disconnect) (*sessionproto.ServerEnvelope, bool, error) {
+	if disconnect == nil {
+		return nil, false, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
+	}
+	return nil, true, nil
+}
+
+func invalidProtocolRequest() (*sessionproto.ServerEnvelope, bool, error) {
+	return requestError(ports.ProtocolViolation), false, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidRequest)
 }
 
 func (s *ProtocolServer) claimClient(conn *net.UnixConn) (uint64, bool) {
