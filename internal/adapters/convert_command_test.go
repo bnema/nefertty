@@ -123,6 +123,8 @@ func applyCommand(command any) *sessionproto.ApplyCommand {
 		result.Command = value
 	case *sessionproto.ApplyCommand_MoveSubtree:
 		result.Command = value
+	default:
+		panic("unsupported apply command wrapper")
 	}
 	return result
 }

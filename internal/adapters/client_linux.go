@@ -233,9 +233,6 @@ func (c *ProtocolClient) Serve(ctx context.Context) error {
 	_ = c.conn.Close()
 	c.failPending(result)
 	<-results
-	if errors.Is(result, context.Canceled) || errors.Is(result, net.ErrClosed) {
-		return result
-	}
 	return result
 }
 
@@ -635,6 +632,7 @@ func (c *ProtocolClient) Close() error {
 		if c.nextID != ^uint64(0) {
 			c.nextID++
 			requestID := c.nextID
+			_ = c.conn.SetWriteDeadline(time.Now().Add(ports.TerminationGrace))
 			_ = sessionproto.Write(c.conn, &sessionproto.ClientEnvelope{RequestId: requestID, Body: &sessionproto.ClientEnvelope_Disconnect{Disconnect: &sessionproto.Disconnect{}}})
 		}
 		close(c.closedSignal)

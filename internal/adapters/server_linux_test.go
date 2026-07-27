@@ -249,7 +249,8 @@ func TestProtocolServerBoundsBusyHandshakeWrites(t *testing.T) {
 				if err == nil {
 					t.Fatal("blocked Busy write unexpectedly succeeded")
 				}
-				if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
+				var timeout net.Error
+				if !errors.As(err, &timeout) || !timeout.Timeout() {
 					t.Fatalf("blocked Busy write error = %v, want deadline timeout", err)
 				}
 			case <-time.After(3 * tt.handshakeTimeout):
@@ -489,9 +490,9 @@ func TestProtocolServerRejectsUnnegotiatedResponseClasses(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateServerResponseCapability(tt.response, tt.capabilities, tt.requestCapability)
+			err := validateResponseCapability(tt.response, tt.capabilities, tt.requestCapability)
 			if got := err != nil; got != tt.wantError {
-				t.Fatalf("validateServerResponseCapability() error = %v, wantError %v", err, tt.wantError)
+				t.Fatalf("validateResponseCapability() error = %v, wantError %v", err, tt.wantError)
 			}
 		})
 	}
@@ -673,6 +674,7 @@ func dialRawProtocol(t *testing.T, runtimeDir string) *net.UnixConn {
 		if time.Now().After(deadline) {
 			t.Fatalf("dial protocol socket: %v", err)
 		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

@@ -130,9 +130,6 @@ type PTYSupervisor struct {
 
 func NewPTYSupervisor(options ...PTYSupervisorOption) (*PTYSupervisor, error) {
 	config := supervisorConfig{
-		resolveShell: func() (shellSpec, error) {
-			return resolveShell(user.LookupUid, os.Stat, os.Geteuid(), os.Environ())
-		},
 		replayLimits: defaultReplayLimits(), eventLimit: maxPTYEvents,
 		terminationGrace: ports.TerminationGrace,
 	}

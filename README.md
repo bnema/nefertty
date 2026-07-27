@@ -26,7 +26,7 @@ VT interpretation, terminal grids and damage, P05 capabilities, rendering, hardw
 
 ## Persistence limits
 
-The store limits the encoded snapshot to 16 MiB, the outbox to 65,536 entries and 16 MiB of key/value data, the database to 64 MiB, and persisted tree depth to 10,000. It fails closed on unsafe paths, corruption, unknown formats, and exceeded limits. It does not migrate, repair, compact, or fall back to persistent storage.
+The store limits the encoded snapshot to 16 MiB, the outbox to 65,536 entries and 16 MiB of key/value data, the database to 64 MiB, and persisted tree depth to 10,000. It fails closed on unsafe paths, corruption, unknown formats, and exceeded limits. It does not migrate, repair, compact, or fall back to an alternate store.
 
 ## Architecture
 

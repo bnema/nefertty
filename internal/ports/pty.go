@@ -100,11 +100,11 @@ type PTYBaseline interface {
 // event queue saturates; that condition is fatal to the runtime. This differs
 // from a network-client queue overflow, which closes only that client.
 type PTYRuntime interface {
-	Ensure(context.Context, domain.ObjectID, domain.ObjectID, PTYSize) (PTYStatus, error)
-	Terminate(context.Context, domain.ObjectID) error
-	Write(context.Context, domain.ObjectID, []byte) error
-	Resize(context.Context, domain.ObjectID, PTYSize) error
-	Baseline(context.Context) (PTYBaseline, error)
-	NextEvent(context.Context) (PTYEvent, error)
-	Close(context.Context) error
+	Ensure(ctx context.Context, leafID, ptyID domain.ObjectID, size PTYSize) (PTYStatus, error)
+	Terminate(ctx context.Context, ptyID domain.ObjectID) error
+	Write(ctx context.Context, ptyID domain.ObjectID, data []byte) error
+	Resize(ctx context.Context, ptyID domain.ObjectID, size PTYSize) error
+	Baseline(ctx context.Context) (PTYBaseline, error)
+	NextEvent(ctx context.Context) (PTYEvent, error)
+	Close(ctx context.Context) error
 }

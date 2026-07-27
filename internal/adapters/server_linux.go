@@ -135,9 +135,6 @@ func (s *ProtocolServer) Serve(ctx context.Context) error {
 			if stopped || ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			if temporary, ok := err.(interface{ Temporary() bool }); ok && temporary.Temporary() {
-				continue
-			}
 			s.mu.Lock()
 			s.serveErr = err
 			s.mu.Unlock()
@@ -336,7 +333,9 @@ func (s *ProtocolServer) Close() error {
 		return nil
 	}
 	s.closeOnce.Do(func() {
-		s.closeErr = s.Stop(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), ports.TerminationGrace)
+		defer cancel()
+		s.closeErr = s.Stop(ctx)
 		if err := s.socket.Close(); err != nil {
 			s.closeErr = errors.Join(s.closeErr, err)
 		}
@@ -364,24 +363,14 @@ func (b *wireBuffer) Write(data []byte) (int, error) {
 }
 
 func writeWire(writer io.Writer, data []byte) error {
-	for len(data) != 0 {
-		written, err := writer.Write(data)
-		if written < 0 || written > len(data) {
-			return io.ErrShortWrite
-		}
-		data = data[written:]
-		if err != nil {
-			return err
-		}
-		if written == 0 {
-			return io.ErrShortWrite
-		}
+	written, err := writer.Write(data)
+	if err != nil {
+		return err
+	}
+	if written != len(data) {
+		return io.ErrShortWrite
 	}
 	return nil
-}
-
-func validateServerResponseCapability(envelope *sessionproto.ServerEnvelope, capabilities []sessionproto.Capability, requestCapability sessionproto.Capability) error {
-	return validateResponseCapability(envelope, capabilities, requestCapability)
 }
 
 func commandSuccess() *sessionproto.ServerEnvelope {

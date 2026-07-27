@@ -267,7 +267,7 @@ func (s *ProtocolServer) readClientRequests(
 			if err != nil {
 				return err
 			}
-			if err := validateServerResponseCapability(response, capabilities, requestCapability); err != nil {
+			if err := validateResponseCapability(response, capabilities, requestCapability); err != nil {
 				return err
 			}
 			response.ResponseTo = envelope.RequestId

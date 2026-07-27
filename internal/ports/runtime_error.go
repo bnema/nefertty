@@ -6,13 +6,14 @@ import "errors"
 type RuntimeErrorCode uint8
 
 const (
-	PTYUnavailable          RuntimeErrorCode = 1
-	PTYNotFound             RuntimeErrorCode = 2
-	RuntimeInvariant        RuntimeErrorCode = 3
-	RuntimeOverflow         RuntimeErrorCode = 4
-	RuntimeRecoveryRequired RuntimeErrorCode = 5
-	ProtocolViolation       RuntimeErrorCode = 6
-	ClientBusy              RuntimeErrorCode = 7
+	RuntimeUnknown RuntimeErrorCode = iota
+	PTYUnavailable
+	PTYNotFound
+	RuntimeInvariant
+	RuntimeOverflow
+	RuntimeRecoveryRequired
+	ProtocolViolation
+	ClientBusy
 )
 
 // RuntimeError exposes a stable code while preserving the original cause only
@@ -54,11 +55,11 @@ func NewRuntimeError(code RuntimeErrorCode, cause error) error {
 }
 
 // RuntimeCodeOf returns the first runtime code in err's wrapping chain, or
-// zero when err does not contain a RuntimeError.
+// RuntimeUnknown when err does not contain a RuntimeError.
 func RuntimeCodeOf(err error) RuntimeErrorCode {
 	var target *RuntimeError
 	if errors.As(err, &target) {
 		return target.code
 	}
-	return 0
+	return RuntimeUnknown
 }

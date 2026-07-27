@@ -38,6 +38,8 @@ mocks:
 	mockery
 
 proto:
+	@command -v $(PROTOC) >/dev/null 2>&1 || { echo "$(PROTOC) required; install $(PROTOC_VERSION)" >&2; exit 1; }
+	@command -v $(PROTOC_GEN_GO) >/dev/null 2>&1 || { echo "$(PROTOC_GEN_GO) required; install with: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11" >&2; exit 1; }
 	test "$$($(PROTOC) --version)" = "$(PROTOC_VERSION)"
 	test "$$($(PROTOC_GEN_GO) --version)" = "$(PROTOC_GEN_GO_VERSION)"
 	$(PROTOC) --go_out=. --go_opt=paths=source_relative $(PROTO_SRC)

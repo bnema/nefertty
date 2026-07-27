@@ -54,9 +54,9 @@ func TestSessionSubscription(t *testing.T) {
 			if first.Barrier() != 0 || second.Barrier() != 1 {
 				t.Fatalf("barriers=%d,%d", first.Barrier(), second.Barrier())
 			}
-			firstState := first.State()
-			secondState := first.State()
-			if firstState.Snapshot == secondState.Snapshot {
+			firstCopy := first.State()
+			secondCopy := first.State()
+			if firstCopy.Snapshot == secondCopy.Snapshot {
 				t.Fatal("State returned a shared snapshot")
 			}
 			events <- ports.PTYEvent{Kind: ports.PTYEventOutput, Output: ports.PTYOutput{PTYID: 20, Offset: 0, Data: []byte("hello")}}

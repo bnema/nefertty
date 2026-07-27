@@ -508,11 +508,26 @@ func awaitPIDFDExit(t *testing.T, ctx context.Context, pidfd, pid int) {
 		t.Fatalf("await shell leader %d: %v", pid, ctx.Err())
 	}
 	poll := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
-	ready, err := unix.Poll(poll, int(remaining.Milliseconds()))
-	if err != nil {
-		t.Fatalf("poll shell leader %d: %v", pid, err)
-	}
-	if ready != 1 || poll[0].Revents&unix.POLLIN == 0 {
+	for {
+		remaining = time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatalf("attached shell leader %d did not exit after owner death", pid)
+		}
+		timeout := int(remaining.Milliseconds())
+		if timeout <= 0 {
+			timeout = 1
+		}
+		poll[0].Revents = 0
+		ready, err := unix.Poll(poll, timeout)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("poll shell leader %d: %v", pid, err)
+		}
+		if ready == 1 && poll[0].Revents&unix.POLLIN != 0 {
+			return
+		}
 		t.Fatalf("attached shell leader %d did not exit after owner death; poll=%#v", pid, poll[0])
 	}
 }

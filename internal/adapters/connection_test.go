@@ -57,13 +57,17 @@ func TestSessionConnectionValidatesHandshake(t *testing.T) {
 			wantErr: ports.ProtocolViolation,
 		},
 		{
-			name: "reserved capability is rejected",
+			name: "unknown future capability is ignored",
 			hello: &sessionproto.Hello{
 				ProtocolMajor: protocolMajor,
+				ProtocolMinor: protocolMinor + 1,
 				ClientNonce:   []byte("client"),
-				Capabilities:  []sessionproto.Capability{sessionproto.Capability_TERMINAL_SNAPSHOT},
+				Capabilities: []sessionproto.Capability{
+					sessionproto.Capability(999),
+					sessionproto.Capability_PTY_IO,
+				},
 			},
-			wantErr: ports.ProtocolViolation,
+			wantCaps: []sessionproto.Capability{sessionproto.Capability_PTY_IO},
 		},
 		{
 			name: "duplicate capability is rejected",
@@ -94,6 +98,27 @@ func TestSessionConnectionValidatesHandshake(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestClientReplayProjectionReclaimsExitedPTYs(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{name: "exited replay does not consume PTY capacity", run: func(t *testing.T) {
+			projection := newClientReplayProjection(clientReplayLimits{ptyBytes: 2, globalBytes: 2, maxPTYs: 1, maxChunks: 1})
+			if err := projection.Append(&sessionproto.PTYOutput{PtyId: 1, Data: []byte("x")}); err != nil {
+				t.Fatalf("Append(first PTY) error = %v", err)
+			}
+			projection.Delete(1)
+			if err := projection.Append(&sessionproto.PTYOutput{PtyId: 2, Data: []byte("x")}); err != nil {
+				t.Fatalf("Append(replacement PTY) error = %v", err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { tt.run(t) })
 	}
 }
 
@@ -135,39 +160,39 @@ func TestRequestIDsAreStrictlyIncreasingForConnectionLifetime(t *testing.T) {
 
 func TestLiveQueueAdmitsBatchesAtomically(t *testing.T) {
 	tests := []struct {
-		name      string
-		maxCount  int
-		maxBytes  int
-		first     [][]byte
-		second    [][]byte
-		wantErr   ports.RuntimeErrorCode
-		wantFirst string
+		name         string
+		maxCount     int
+		maxBytes     int
+		first        [][]byte
+		second       [][]byte
+		wantErr      ports.RuntimeErrorCode
+		wantMessages []string
 	}{
 		{
-			name:      "batch under both limits is ordered",
-			maxCount:  3,
-			maxBytes:  6,
-			first:     [][]byte{[]byte("a"), []byte("bb")},
-			second:    [][]byte{[]byte("ccc")},
-			wantFirst: "a",
+			name:         "batch under both limits is ordered",
+			maxCount:     3,
+			maxBytes:     6,
+			first:        [][]byte{[]byte("a"), []byte("bb")},
+			second:       [][]byte{[]byte("ccc")},
+			wantMessages: []string{"a", "bb", "ccc"},
 		},
 		{
-			name:      "message overflow rejects whole batch",
-			maxCount:  2,
-			maxBytes:  10,
-			first:     [][]byte{[]byte("a")},
-			second:    [][]byte{[]byte("b"), []byte("c")},
-			wantErr:   ports.ClientBusy,
-			wantFirst: "a",
+			name:         "message overflow rejects whole batch",
+			maxCount:     2,
+			maxBytes:     10,
+			first:        [][]byte{[]byte("a")},
+			second:       [][]byte{[]byte("b"), []byte("c")},
+			wantErr:      ports.ClientBusy,
+			wantMessages: []string{"a"},
 		},
 		{
-			name:      "payload overflow rejects whole batch",
-			maxCount:  4,
-			maxBytes:  3,
-			first:     [][]byte{[]byte("a")},
-			second:    [][]byte{[]byte("bb"), []byte("c")},
-			wantErr:   ports.ClientBusy,
-			wantFirst: "a",
+			name:         "payload overflow rejects whole batch",
+			maxCount:     4,
+			maxBytes:     3,
+			first:        [][]byte{[]byte("a")},
+			second:       [][]byte{[]byte("bb"), []byte("c")},
+			wantErr:      ports.ClientBusy,
+			wantMessages: []string{"a"},
 		},
 	}
 
@@ -181,19 +206,19 @@ func TestLiveQueueAdmitsBatchesAtomically(t *testing.T) {
 			if ports.RuntimeCodeOf(err) != tt.wantErr {
 				t.Fatalf("PushBatch(second) code = %v, want %v (err=%v)", ports.RuntimeCodeOf(err), tt.wantErr, err)
 			}
-			message, err := queue.Pop(context.Background())
-			if err != nil {
-				t.Fatalf("Pop() error = %v", err)
-			}
-			if string(message) != tt.wantFirst {
-				t.Fatalf("Pop() = %q, want %q", message, tt.wantFirst)
-			}
-			if tt.wantErr != 0 {
-				queue.Close(nil)
-				_, err = queue.Pop(context.Background())
-				if !errors.Is(err, errLiveQueueClosed) {
-					t.Fatalf("rejected batch was partially admitted: %v", err)
+			for _, want := range tt.wantMessages {
+				message, err := queue.Pop(context.Background())
+				if err != nil {
+					t.Fatalf("Pop() error = %v", err)
 				}
+				if string(message) != want {
+					t.Fatalf("Pop() = %q, want %q", message, want)
+				}
+			}
+			queue.Close(nil)
+			_, err = queue.Pop(context.Background())
+			if !errors.Is(err, errLiveQueueClosed) {
+				t.Fatalf("queue retained an unexpected message: %v", err)
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package adapters
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"testing"
 
@@ -95,7 +96,7 @@ func TestSyncWriterStreamsLargeBaselineOutsideLiveQueue(t *testing.T) {
 			for {
 				envelope := &sessionproto.ServerEnvelope{}
 				if err := reader.Read(envelope); err != nil {
-					if err == io.EOF {
+					if errors.Is(err, io.EOF) {
 						break
 					}
 					t.Fatalf("read baseline frame: %v", err)
@@ -208,7 +209,7 @@ func TestSyncWriterEnforcesNegotiatedCapabilities(t *testing.T) {
 			for {
 				envelope := &sessionproto.ServerEnvelope{}
 				if err := reader.Read(envelope); err != nil {
-					if err == io.EOF {
+					if errors.Is(err, io.EOF) {
 						break
 					}
 					t.Fatalf("read baseline: %v", err)

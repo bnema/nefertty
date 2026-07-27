@@ -38,22 +38,16 @@ func validateHello(hello *sessionproto.Hello) ([]sessionproto.Capability, error)
 		len(hello.ClientNonce) > maxHandshakeNonceBytes || len(hello.Capabilities) > maxHandshakeCaps {
 		return nil, ports.NewRuntimeError(ports.ProtocolViolation, errInvalidHello)
 	}
-	known := make(map[sessionproto.Capability]struct{}, len(serverCapabilities()))
-	for _, capability := range serverCapabilities() {
-		known[capability] = struct{}{}
-	}
+	supported := serverCapabilities()
 	requested := make(map[sessionproto.Capability]struct{}, len(hello.Capabilities))
-	negotiated := make([]sessionproto.Capability, 0, len(hello.Capabilities))
+	negotiated := make([]sessionproto.Capability, 0, len(supported))
 	for _, capability := range hello.Capabilities {
-		if _, exists := known[capability]; !exists {
-			return nil, ports.NewRuntimeError(ports.ProtocolViolation, fmt.Errorf("%w: capability", errInvalidHello))
-		}
 		if _, duplicate := requested[capability]; duplicate {
 			return nil, ports.NewRuntimeError(ports.ProtocolViolation, fmt.Errorf("%w: duplicate capability", errInvalidHello))
 		}
 		requested[capability] = struct{}{}
 	}
-	for _, capability := range serverCapabilities() {
+	for _, capability := range supported {
 		if _, exists := requested[capability]; exists {
 			negotiated = append(negotiated, capability)
 		}
@@ -64,6 +58,8 @@ func validateHello(hello *sessionproto.Hello) ([]sessionproto.Capability, error)
 // requestIDSequence is an exact, constant-space duplicate/reordering check.
 // After nonzero Hello, every request ID must strictly increase; reaching the
 // uint64 maximum therefore exhausts the connection's request-ID space.
+// It is not safe for concurrent use: one reader goroutine per connection may
+// call Accept.
 type requestIDSequence struct {
 	last uint64
 }
@@ -95,6 +91,7 @@ func hasCapability(capabilities []sessionproto.Capability, wanted sessionproto.C
 type liveQueue struct {
 	mu          sync.Mutex
 	messages    [][]byte
+	head        int
 	bytes       int
 	maxMessages int
 	maxBytes    int
@@ -124,7 +121,7 @@ func (q *liveQueue) PushBatch(messages [][]byte) error {
 		}
 		batchBytes += len(message)
 	}
-	if len(messages) > q.maxMessages-len(q.messages) || batchBytes > q.maxBytes-q.bytes {
+	if len(messages) > q.maxMessages-(len(q.messages)-q.head) || batchBytes > q.maxBytes-q.bytes {
 		return ports.NewRuntimeError(ports.ClientBusy, errLiveQueueFull)
 	}
 	for _, message := range messages {
@@ -138,11 +135,14 @@ func (q *liveQueue) PushBatch(messages [][]byte) error {
 func (q *liveQueue) Pop(ctx context.Context) ([]byte, error) {
 	for {
 		q.mu.Lock()
-		if len(q.messages) != 0 {
-			message := q.messages[0]
-			copy(q.messages, q.messages[1:])
-			q.messages[len(q.messages)-1] = nil
-			q.messages = q.messages[:len(q.messages)-1]
+		if q.head < len(q.messages) {
+			message := q.messages[q.head]
+			q.messages[q.head] = nil
+			q.head++
+			if q.head == len(q.messages) {
+				q.messages = q.messages[:0]
+				q.head = 0
+			}
 			q.bytes -= len(message)
 			q.mu.Unlock()
 			return message, nil

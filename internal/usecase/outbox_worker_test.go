@@ -429,7 +429,6 @@ func TestOutboxBackoff(t *testing.T) {
 	tests := []struct {
 		name      string
 		durations []time.Duration
-		check     func(*testing.T)
 	}{
 		{name: "doubles from 100ms and caps at 30s", durations: []time.Duration{
 			100 * time.Millisecond,
@@ -443,11 +442,10 @@ func TestOutboxBackoff(t *testing.T) {
 			25600 * time.Millisecond,
 			30 * time.Second,
 			30 * time.Second,
-		}, check: func(t *testing.T) {}},
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tt.check(t)
 			store, authority := runtimeAuthority(t, emptyPersistedState(t))
 			attempted := make(chan struct{}, len(tt.durations))
 			store.EXPECT().Head().RunAndReturn(func() (domain.PTYIntent, bool, error) {

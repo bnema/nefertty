@@ -293,7 +293,9 @@ func (c *ProtocolClient) consumePTYExited(exited *sessionproto.PTYExited) error 
 	if !hasCapability(c.capabilities, sessionproto.Capability_PTY_IO) || !c.synced || exited == nil || exited.PtyId == 0 || exited.LeafId == 0 {
 		return ports.NewRuntimeError(ports.ProtocolViolation, errUnexpectedResponse)
 	}
-	delete(c.statuses, domain.ObjectID(exited.PtyId))
+	ptyID := domain.ObjectID(exited.PtyId)
+	delete(c.statuses, ptyID)
+	c.replays.Delete(ptyID)
 	return nil
 }
 
@@ -423,8 +425,11 @@ func (p *clientReplayProjection) Append(output *sessionproto.PTYOutput) error {
 		p.evictOldest(ptyID)
 	}
 	for len(p.elements) > p.limits.maxChunks {
-		oldest := p.global.Front().Value.(projectionChunkKey)
-		p.evictOldest(oldest.ptyID)
+		oldest := p.global.Front()
+		if oldest == nil {
+			return ports.NewRuntimeError(ports.RuntimeInvariant, errUnexpectedResponse)
+		}
+		p.evictOldest(oldest.Value.(projectionChunkKey).ptyID)
 	}
 	for p.bytes > p.limits.globalBytes {
 		oldest := p.global.Front()
@@ -453,6 +458,25 @@ func (p *clientReplayProjection) evictOldest(ptyID domain.ObjectID) {
 		replay.FirstOffset = replay.Chunks[0].Offset
 	}
 	p.replays[ptyID] = replay
+}
+
+func (p *clientReplayProjection) Delete(ptyID domain.ObjectID) {
+	if p == nil {
+		return
+	}
+	replay, exists := p.replays[ptyID]
+	if !exists {
+		return
+	}
+	for _, chunk := range replay.Chunks {
+		key := projectionChunkKey{ptyID: ptyID, offset: chunk.Offset}
+		if element := p.elements[key]; element != nil {
+			p.global.Remove(element)
+			delete(p.elements, key)
+		}
+		p.bytes -= uint64(len(chunk.Data))
+	}
+	delete(p.replays, ptyID)
 }
 
 func (p *clientReplayProjection) Replays() []ports.PTYReplay {

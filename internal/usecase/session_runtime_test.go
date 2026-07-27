@@ -92,8 +92,9 @@ func TestSessionRuntimeLifecycle(t *testing.T) {
 			}
 			cleanupSessionRuntime(t, runtime)
 			waitForTestSignal(t, runtime.Done(), "fatal overflow runtime stop")
-			if runtime.Err() != primary || runtime.Err() != runtime.Err() {
-				t.Fatalf("Err is not stable primary: %v", runtime.Err())
+			firstErr, secondErr := runtime.Err(), runtime.Err()
+			if firstErr != primary || secondErr != firstErr {
+				t.Fatalf("Err is not stable primary: first=%v second=%v", firstErr, secondErr)
 			}
 			select {
 			case <-ptyClosed:

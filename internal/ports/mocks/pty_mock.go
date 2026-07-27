@@ -192,8 +192,8 @@ func (_m *MockPTYRuntime) EXPECT() *MockPTYRuntime_Expecter {
 }
 
 // Baseline provides a mock function for the type MockPTYRuntime
-func (_mock *MockPTYRuntime) Baseline(context1 context.Context) (ports.PTYBaseline, error) {
-	ret := _mock.Called(context1)
+func (_mock *MockPTYRuntime) Baseline(ctx context.Context) (ports.PTYBaseline, error) {
+	ret := _mock.Called(ctx)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Baseline")
@@ -202,17 +202,17 @@ func (_mock *MockPTYRuntime) Baseline(context1 context.Context) (ports.PTYBaseli
 	var r0 ports.PTYBaseline
 	var r1 error
 	if returnFunc, ok := ret.Get(0).(func(context.Context) (ports.PTYBaseline, error)); ok {
-		return returnFunc(context1)
+		return returnFunc(ctx)
 	}
 	if returnFunc, ok := ret.Get(0).(func(context.Context) ports.PTYBaseline); ok {
-		r0 = returnFunc(context1)
+		r0 = returnFunc(ctx)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(ports.PTYBaseline)
 		}
 	}
 	if returnFunc, ok := ret.Get(1).(func(context.Context) error); ok {
-		r1 = returnFunc(context1)
+		r1 = returnFunc(ctx)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -225,12 +225,12 @@ type MockPTYRuntime_Baseline_Call struct {
 }
 
 // Baseline is a helper method to define mock.On call
-//   - context1 context.Context
-func (_e *MockPTYRuntime_Expecter) Baseline(context1 any) *MockPTYRuntime_Baseline_Call {
-	return &MockPTYRuntime_Baseline_Call{Call: _e.mock.On("Baseline", context1)}
+//   - ctx context.Context
+func (_e *MockPTYRuntime_Expecter) Baseline(ctx any) *MockPTYRuntime_Baseline_Call {
+	return &MockPTYRuntime_Baseline_Call{Call: _e.mock.On("Baseline", ctx)}
 }
 
-func (_c *MockPTYRuntime_Baseline_Call) Run(run func(context1 context.Context)) *MockPTYRuntime_Baseline_Call {
+func (_c *MockPTYRuntime_Baseline_Call) Run(run func(ctx context.Context)) *MockPTYRuntime_Baseline_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -248,14 +248,14 @@ func (_c *MockPTYRuntime_Baseline_Call) Return(pTYBaseline ports.PTYBaseline, er
 	return _c
 }
 
-func (_c *MockPTYRuntime_Baseline_Call) RunAndReturn(run func(context1 context.Context) (ports.PTYBaseline, error)) *MockPTYRuntime_Baseline_Call {
+func (_c *MockPTYRuntime_Baseline_Call) RunAndReturn(run func(ctx context.Context) (ports.PTYBaseline, error)) *MockPTYRuntime_Baseline_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Close provides a mock function for the type MockPTYRuntime
-func (_mock *MockPTYRuntime) Close(context1 context.Context) error {
-	ret := _mock.Called(context1)
+func (_mock *MockPTYRuntime) Close(ctx context.Context) error {
+	ret := _mock.Called(ctx)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Close")
@@ -263,7 +263,7 @@ func (_mock *MockPTYRuntime) Close(context1 context.Context) error {
 
 	var r0 error
 	if returnFunc, ok := ret.Get(0).(func(context.Context) error); ok {
-		r0 = returnFunc(context1)
+		r0 = returnFunc(ctx)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -276,12 +276,12 @@ type MockPTYRuntime_Close_Call struct {
 }
 
 // Close is a helper method to define mock.On call
-//   - context1 context.Context
-func (_e *MockPTYRuntime_Expecter) Close(context1 any) *MockPTYRuntime_Close_Call {
-	return &MockPTYRuntime_Close_Call{Call: _e.mock.On("Close", context1)}
+//   - ctx context.Context
+func (_e *MockPTYRuntime_Expecter) Close(ctx any) *MockPTYRuntime_Close_Call {
+	return &MockPTYRuntime_Close_Call{Call: _e.mock.On("Close", ctx)}
 }
 
-func (_c *MockPTYRuntime_Close_Call) Run(run func(context1 context.Context)) *MockPTYRuntime_Close_Call {
+func (_c *MockPTYRuntime_Close_Call) Run(run func(ctx context.Context)) *MockPTYRuntime_Close_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -299,14 +299,14 @@ func (_c *MockPTYRuntime_Close_Call) Return(err error) *MockPTYRuntime_Close_Cal
 	return _c
 }
 
-func (_c *MockPTYRuntime_Close_Call) RunAndReturn(run func(context1 context.Context) error) *MockPTYRuntime_Close_Call {
+func (_c *MockPTYRuntime_Close_Call) RunAndReturn(run func(ctx context.Context) error) *MockPTYRuntime_Close_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Ensure provides a mock function for the type MockPTYRuntime
-func (_mock *MockPTYRuntime) Ensure(context1 context.Context, objectID domain.ObjectID, objectID1 domain.ObjectID, pTYSize ports.PTYSize) (ports.PTYStatus, error) {
-	ret := _mock.Called(context1, objectID, objectID1, pTYSize)
+func (_mock *MockPTYRuntime) Ensure(ctx context.Context, leafID domain.ObjectID, ptyID domain.ObjectID, size ports.PTYSize) (ports.PTYStatus, error) {
+	ret := _mock.Called(ctx, leafID, ptyID, size)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Ensure")
@@ -315,15 +315,15 @@ func (_mock *MockPTYRuntime) Ensure(context1 context.Context, objectID domain.Ob
 	var r0 ports.PTYStatus
 	var r1 error
 	if returnFunc, ok := ret.Get(0).(func(context.Context, domain.ObjectID, domain.ObjectID, ports.PTYSize) (ports.PTYStatus, error)); ok {
-		return returnFunc(context1, objectID, objectID1, pTYSize)
+		return returnFunc(ctx, leafID, ptyID, size)
 	}
 	if returnFunc, ok := ret.Get(0).(func(context.Context, domain.ObjectID, domain.ObjectID, ports.PTYSize) ports.PTYStatus); ok {
-		r0 = returnFunc(context1, objectID, objectID1, pTYSize)
+		r0 = returnFunc(ctx, leafID, ptyID, size)
 	} else {
 		r0 = ret.Get(0).(ports.PTYStatus)
 	}
 	if returnFunc, ok := ret.Get(1).(func(context.Context, domain.ObjectID, domain.ObjectID, ports.PTYSize) error); ok {
-		r1 = returnFunc(context1, objectID, objectID1, pTYSize)
+		r1 = returnFunc(ctx, leafID, ptyID, size)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -336,15 +336,15 @@ type MockPTYRuntime_Ensure_Call struct {
 }
 
 // Ensure is a helper method to define mock.On call
-//   - context1 context.Context
-//   - objectID domain.ObjectID
-//   - objectID1 domain.ObjectID
-//   - pTYSize ports.PTYSize
-func (_e *MockPTYRuntime_Expecter) Ensure(context1 any, objectID any, objectID1 any, pTYSize any) *MockPTYRuntime_Ensure_Call {
-	return &MockPTYRuntime_Ensure_Call{Call: _e.mock.On("Ensure", context1, objectID, objectID1, pTYSize)}
+//   - ctx context.Context
+//   - leafID domain.ObjectID
+//   - ptyID domain.ObjectID
+//   - size ports.PTYSize
+func (_e *MockPTYRuntime_Expecter) Ensure(ctx any, leafID any, ptyID any, size any) *MockPTYRuntime_Ensure_Call {
+	return &MockPTYRuntime_Ensure_Call{Call: _e.mock.On("Ensure", ctx, leafID, ptyID, size)}
 }
 
-func (_c *MockPTYRuntime_Ensure_Call) Run(run func(context1 context.Context, objectID domain.ObjectID, objectID1 domain.ObjectID, pTYSize ports.PTYSize)) *MockPTYRuntime_Ensure_Call {
+func (_c *MockPTYRuntime_Ensure_Call) Run(run func(ctx context.Context, leafID domain.ObjectID, ptyID domain.ObjectID, size ports.PTYSize)) *MockPTYRuntime_Ensure_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -377,14 +377,14 @@ func (_c *MockPTYRuntime_Ensure_Call) Return(pTYStatus ports.PTYStatus, err erro
 	return _c
 }
 
-func (_c *MockPTYRuntime_Ensure_Call) RunAndReturn(run func(context1 context.Context, objectID domain.ObjectID, objectID1 domain.ObjectID, pTYSize ports.PTYSize) (ports.PTYStatus, error)) *MockPTYRuntime_Ensure_Call {
+func (_c *MockPTYRuntime_Ensure_Call) RunAndReturn(run func(ctx context.Context, leafID domain.ObjectID, ptyID domain.ObjectID, size ports.PTYSize) (ports.PTYStatus, error)) *MockPTYRuntime_Ensure_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // NextEvent provides a mock function for the type MockPTYRuntime
-func (_mock *MockPTYRuntime) NextEvent(context1 context.Context) (ports.PTYEvent, error) {
-	ret := _mock.Called(context1)
+func (_mock *MockPTYRuntime) NextEvent(ctx context.Context) (ports.PTYEvent, error) {
+	ret := _mock.Called(ctx)
 
 	if len(ret) == 0 {
 		panic("no return value specified for NextEvent")
@@ -393,15 +393,15 @@ func (_mock *MockPTYRuntime) NextEvent(context1 context.Context) (ports.PTYEvent
 	var r0 ports.PTYEvent
 	var r1 error
 	if returnFunc, ok := ret.Get(0).(func(context.Context) (ports.PTYEvent, error)); ok {
-		return returnFunc(context1)
+		return returnFunc(ctx)
 	}
 	if returnFunc, ok := ret.Get(0).(func(context.Context) ports.PTYEvent); ok {
-		r0 = returnFunc(context1)
+		r0 = returnFunc(ctx)
 	} else {
 		r0 = ret.Get(0).(ports.PTYEvent)
 	}
 	if returnFunc, ok := ret.Get(1).(func(context.Context) error); ok {
-		r1 = returnFunc(context1)
+		r1 = returnFunc(ctx)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -414,12 +414,12 @@ type MockPTYRuntime_NextEvent_Call struct {
 }
 
 // NextEvent is a helper method to define mock.On call
-//   - context1 context.Context
-func (_e *MockPTYRuntime_Expecter) NextEvent(context1 any) *MockPTYRuntime_NextEvent_Call {
-	return &MockPTYRuntime_NextEvent_Call{Call: _e.mock.On("NextEvent", context1)}
+//   - ctx context.Context
+func (_e *MockPTYRuntime_Expecter) NextEvent(ctx any) *MockPTYRuntime_NextEvent_Call {
+	return &MockPTYRuntime_NextEvent_Call{Call: _e.mock.On("NextEvent", ctx)}
 }
 
-func (_c *MockPTYRuntime_NextEvent_Call) Run(run func(context1 context.Context)) *MockPTYRuntime_NextEvent_Call {
+func (_c *MockPTYRuntime_NextEvent_Call) Run(run func(ctx context.Context)) *MockPTYRuntime_NextEvent_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -437,14 +437,14 @@ func (_c *MockPTYRuntime_NextEvent_Call) Return(pTYEvent ports.PTYEvent, err err
 	return _c
 }
 
-func (_c *MockPTYRuntime_NextEvent_Call) RunAndReturn(run func(context1 context.Context) (ports.PTYEvent, error)) *MockPTYRuntime_NextEvent_Call {
+func (_c *MockPTYRuntime_NextEvent_Call) RunAndReturn(run func(ctx context.Context) (ports.PTYEvent, error)) *MockPTYRuntime_NextEvent_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Resize provides a mock function for the type MockPTYRuntime
-func (_mock *MockPTYRuntime) Resize(context1 context.Context, objectID domain.ObjectID, pTYSize ports.PTYSize) error {
-	ret := _mock.Called(context1, objectID, pTYSize)
+func (_mock *MockPTYRuntime) Resize(ctx context.Context, ptyID domain.ObjectID, size ports.PTYSize) error {
+	ret := _mock.Called(ctx, ptyID, size)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Resize")
@@ -452,7 +452,7 @@ func (_mock *MockPTYRuntime) Resize(context1 context.Context, objectID domain.Ob
 
 	var r0 error
 	if returnFunc, ok := ret.Get(0).(func(context.Context, domain.ObjectID, ports.PTYSize) error); ok {
-		r0 = returnFunc(context1, objectID, pTYSize)
+		r0 = returnFunc(ctx, ptyID, size)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -465,14 +465,14 @@ type MockPTYRuntime_Resize_Call struct {
 }
 
 // Resize is a helper method to define mock.On call
-//   - context1 context.Context
-//   - objectID domain.ObjectID
-//   - pTYSize ports.PTYSize
-func (_e *MockPTYRuntime_Expecter) Resize(context1 any, objectID any, pTYSize any) *MockPTYRuntime_Resize_Call {
-	return &MockPTYRuntime_Resize_Call{Call: _e.mock.On("Resize", context1, objectID, pTYSize)}
+//   - ctx context.Context
+//   - ptyID domain.ObjectID
+//   - size ports.PTYSize
+func (_e *MockPTYRuntime_Expecter) Resize(ctx any, ptyID any, size any) *MockPTYRuntime_Resize_Call {
+	return &MockPTYRuntime_Resize_Call{Call: _e.mock.On("Resize", ctx, ptyID, size)}
 }
 
-func (_c *MockPTYRuntime_Resize_Call) Run(run func(context1 context.Context, objectID domain.ObjectID, pTYSize ports.PTYSize)) *MockPTYRuntime_Resize_Call {
+func (_c *MockPTYRuntime_Resize_Call) Run(run func(ctx context.Context, ptyID domain.ObjectID, size ports.PTYSize)) *MockPTYRuntime_Resize_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -500,14 +500,14 @@ func (_c *MockPTYRuntime_Resize_Call) Return(err error) *MockPTYRuntime_Resize_C
 	return _c
 }
 
-func (_c *MockPTYRuntime_Resize_Call) RunAndReturn(run func(context1 context.Context, objectID domain.ObjectID, pTYSize ports.PTYSize) error) *MockPTYRuntime_Resize_Call {
+func (_c *MockPTYRuntime_Resize_Call) RunAndReturn(run func(ctx context.Context, ptyID domain.ObjectID, size ports.PTYSize) error) *MockPTYRuntime_Resize_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Terminate provides a mock function for the type MockPTYRuntime
-func (_mock *MockPTYRuntime) Terminate(context1 context.Context, objectID domain.ObjectID) error {
-	ret := _mock.Called(context1, objectID)
+func (_mock *MockPTYRuntime) Terminate(ctx context.Context, ptyID domain.ObjectID) error {
+	ret := _mock.Called(ctx, ptyID)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Terminate")
@@ -515,7 +515,7 @@ func (_mock *MockPTYRuntime) Terminate(context1 context.Context, objectID domain
 
 	var r0 error
 	if returnFunc, ok := ret.Get(0).(func(context.Context, domain.ObjectID) error); ok {
-		r0 = returnFunc(context1, objectID)
+		r0 = returnFunc(ctx, ptyID)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -528,13 +528,13 @@ type MockPTYRuntime_Terminate_Call struct {
 }
 
 // Terminate is a helper method to define mock.On call
-//   - context1 context.Context
-//   - objectID domain.ObjectID
-func (_e *MockPTYRuntime_Expecter) Terminate(context1 any, objectID any) *MockPTYRuntime_Terminate_Call {
-	return &MockPTYRuntime_Terminate_Call{Call: _e.mock.On("Terminate", context1, objectID)}
+//   - ctx context.Context
+//   - ptyID domain.ObjectID
+func (_e *MockPTYRuntime_Expecter) Terminate(ctx any, ptyID any) *MockPTYRuntime_Terminate_Call {
+	return &MockPTYRuntime_Terminate_Call{Call: _e.mock.On("Terminate", ctx, ptyID)}
 }
 
-func (_c *MockPTYRuntime_Terminate_Call) Run(run func(context1 context.Context, objectID domain.ObjectID)) *MockPTYRuntime_Terminate_Call {
+func (_c *MockPTYRuntime_Terminate_Call) Run(run func(ctx context.Context, ptyID domain.ObjectID)) *MockPTYRuntime_Terminate_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -557,14 +557,14 @@ func (_c *MockPTYRuntime_Terminate_Call) Return(err error) *MockPTYRuntime_Termi
 	return _c
 }
 
-func (_c *MockPTYRuntime_Terminate_Call) RunAndReturn(run func(context1 context.Context, objectID domain.ObjectID) error) *MockPTYRuntime_Terminate_Call {
+func (_c *MockPTYRuntime_Terminate_Call) RunAndReturn(run func(ctx context.Context, ptyID domain.ObjectID) error) *MockPTYRuntime_Terminate_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // Write provides a mock function for the type MockPTYRuntime
-func (_mock *MockPTYRuntime) Write(context1 context.Context, objectID domain.ObjectID, bytes []byte) error {
-	ret := _mock.Called(context1, objectID, bytes)
+func (_mock *MockPTYRuntime) Write(ctx context.Context, ptyID domain.ObjectID, data []byte) error {
+	ret := _mock.Called(ctx, ptyID, data)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Write")
@@ -572,7 +572,7 @@ func (_mock *MockPTYRuntime) Write(context1 context.Context, objectID domain.Obj
 
 	var r0 error
 	if returnFunc, ok := ret.Get(0).(func(context.Context, domain.ObjectID, []byte) error); ok {
-		r0 = returnFunc(context1, objectID, bytes)
+		r0 = returnFunc(ctx, ptyID, data)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -585,14 +585,14 @@ type MockPTYRuntime_Write_Call struct {
 }
 
 // Write is a helper method to define mock.On call
-//   - context1 context.Context
-//   - objectID domain.ObjectID
-//   - bytes []byte
-func (_e *MockPTYRuntime_Expecter) Write(context1 any, objectID any, bytes any) *MockPTYRuntime_Write_Call {
-	return &MockPTYRuntime_Write_Call{Call: _e.mock.On("Write", context1, objectID, bytes)}
+//   - ctx context.Context
+//   - ptyID domain.ObjectID
+//   - data []byte
+func (_e *MockPTYRuntime_Expecter) Write(ctx any, ptyID any, data any) *MockPTYRuntime_Write_Call {
+	return &MockPTYRuntime_Write_Call{Call: _e.mock.On("Write", ctx, ptyID, data)}
 }
 
-func (_c *MockPTYRuntime_Write_Call) Run(run func(context1 context.Context, objectID domain.ObjectID, bytes []byte)) *MockPTYRuntime_Write_Call {
+func (_c *MockPTYRuntime_Write_Call) Run(run func(ctx context.Context, ptyID domain.ObjectID, data []byte)) *MockPTYRuntime_Write_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -620,7 +620,7 @@ func (_c *MockPTYRuntime_Write_Call) Return(err error) *MockPTYRuntime_Write_Cal
 	return _c
 }
 
-func (_c *MockPTYRuntime_Write_Call) RunAndReturn(run func(context1 context.Context, objectID domain.ObjectID, bytes []byte) error) *MockPTYRuntime_Write_Call {
+func (_c *MockPTYRuntime_Write_Call) RunAndReturn(run func(ctx context.Context, ptyID domain.ObjectID, data []byte) error) *MockPTYRuntime_Write_Call {
 	_c.Call.Return(run)
 	return _c
 }

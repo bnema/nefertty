@@ -264,10 +264,11 @@ func testPTYBlockedProcessCollection(t *testing.T) {
 	waitEntered := make(chan struct{})
 	releaseWait := make(chan struct{})
 	var waits atomic.Int32
+	var waitEnteredOnce sync.Once
 	supervisor := newTestPTYSupervisor(t, "trap 'exit 0' TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
 		config.waitCommand = func(command *exec.Cmd) error {
 			waits.Add(1)
-			close(waitEntered)
+			waitEnteredOnce.Do(func() { close(waitEntered) })
 			<-releaseWait
 			return command.Wait()
 		}
@@ -304,10 +305,11 @@ func testPTYBlockedProcessClose(t *testing.T) {
 	waitEntered := make(chan struct{})
 	releaseWait := make(chan struct{})
 	var waits atomic.Int32
+	var waitEnteredOnce sync.Once
 	supervisor := newTestPTYSupervisor(t, "trap '' HUP TERM\nwhile :; do sleep 1; done", func(config *supervisorConfig) {
 		config.waitCommand = func(command *exec.Cmd) error {
 			waits.Add(1)
-			close(waitEntered)
+			waitEnteredOnce.Do(func() { close(waitEntered) })
 			<-releaseWait
 			return command.Wait()
 		}

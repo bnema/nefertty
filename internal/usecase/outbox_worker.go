@@ -105,7 +105,10 @@ func (r *SessionRuntime) executeIntent(ctx context.Context, action intentAction,
 	case actionSkipSuperseded:
 		return nil
 	case actionEnsure:
-		spawn := intent.(domain.SpawnPTY)
+		spawn, ok := intent.(domain.SpawnPTY)
+		if !ok {
+			return ports.NewRuntimeError(ports.RuntimeInvariant, errors.New("ensure action requires spawn intent"))
+		}
 		if leafID, exists := r.livePTY[spawn.PTYID]; exists {
 			if leafID != spawn.LeafID {
 				return ports.NewRuntimeError(ports.RuntimeInvariant, fmt.Errorf("live pty %d belongs to leaf %d, not %d", spawn.PTYID, leafID, spawn.LeafID))
@@ -127,7 +130,10 @@ func (r *SessionRuntime) executeIntent(ctx context.Context, action intentAction,
 		r.removePendingReconcile(spawn.PTYID)
 		return nil
 	case actionTerminate:
-		terminate := intent.(domain.TerminatePTY)
+		terminate, ok := intent.(domain.TerminatePTY)
+		if !ok {
+			return ports.NewRuntimeError(ports.RuntimeInvariant, errors.New("terminate action requires terminate intent"))
+		}
 		if err := r.pty.Terminate(ctx, terminate.PTYID); err != nil {
 			return err
 		}

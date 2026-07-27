@@ -775,5 +775,6 @@ func dialProtocolClientUntilAdmitted(t *testing.T, clock ports.Clock) (*Protocol
 		if time.Now().After(deadline) {
 			return nil, err
 		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

@@ -158,20 +158,26 @@ func TestRunSessionShutdown(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			var eventsMu sync.Mutex
 			var events []string
+			record := func(event string) {
+				eventsMu.Lock()
+				events = append(events, event)
+				eventsMu.Unlock()
+			}
 			deps := inertSessionDependencies(t, &events)
 			runtimeDone := make(chan struct{})
 			if tt.runtimeErr != nil {
 				close(runtimeDone)
 			}
 			deps.newRuntime = func(context.Context, *usecase.SessionAuthority, ports.PTYRuntime, ports.Clock) (sessionRuntime, error) {
-				events = append(events, "runtime.new")
+				record("runtime.new")
 				return sessionRuntime{
 					service: portsmocks.NewMockSessionService(t),
 					done:    runtimeDone,
 					err:     func() error { return tt.runtimeErr },
 					close: func(context.Context) error {
-						events = append(events, "runtime.close")
+						record("runtime.close")
 						if len(tt.cleanupErrs) > 1 {
 							return tt.cleanupErrs[1]
 						}
@@ -183,10 +189,10 @@ func TestRunSessionShutdown(t *testing.T) {
 			serveDone := make(chan struct{})
 			stopRequested := make(chan struct{})
 			deps.newServer = func(ports.SessionService, ports.Clock) (sessionServer, error) {
-				events = append(events, "server.new")
+				record("server.new")
 				return sessionServer{
 					serve: func(ctx context.Context) error {
-						events = append(events, "server.serve")
+						record("server.serve")
 						close(serveStarted)
 						defer close(serveDone)
 						if tt.serveErr != nil {
@@ -201,7 +207,7 @@ func TestRunSessionShutdown(t *testing.T) {
 					},
 					stop: func(context.Context) error {
 						<-serveStarted
-						events = append(events, "server.stop")
+						record("server.stop")
 						close(stopRequested)
 						<-serveDone
 						if len(tt.cleanupErrs) > 0 {
@@ -210,7 +216,7 @@ func TestRunSessionShutdown(t *testing.T) {
 						return nil
 					},
 					close: func() error {
-						events = append(events, "server.close")
+						record("server.close")
 						if len(tt.cleanupErrs) > 2 {
 							return tt.cleanupErrs[2]
 						}
@@ -222,8 +228,11 @@ func TestRunSessionShutdown(t *testing.T) {
 			err := runSession(tt.ctx(), nil, deps)
 
 			wantEvents := []string{"store.open", "authority.new", "pty.new", "runtime.new", "server.new", "server.serve", "server.stop", "runtime.close", "server.close"}
-			if !reflect.DeepEqual(events, wantEvents) {
-				t.Fatalf("events = %#v, want %#v", events, wantEvents)
+			eventsMu.Lock()
+			gotEvents := append([]string(nil), events...)
+			eventsMu.Unlock()
+			if !reflect.DeepEqual(gotEvents, wantEvents) {
+				t.Fatalf("events = %#v, want %#v", gotEvents, wantEvents)
 			}
 			if tt.wantPrimary == nil {
 				if err != nil {

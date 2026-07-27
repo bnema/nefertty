@@ -14,13 +14,15 @@ const (
 	defaultPTYCols uint32 = 80
 )
 
-func defaultPTYSize() ports.PTYSize {
+var defaultSize = func() ports.PTYSize {
 	size, err := ports.NewPTYSize(defaultPTYRows, defaultPTYCols)
 	if err != nil {
 		panic(fmt.Sprintf("construct default PTY size: %v", err))
 	}
 	return size
-}
+}()
+
+func defaultPTYSize() ports.PTYSize { return defaultSize }
 
 type desiredPTY struct {
 	LeafID domain.ObjectID

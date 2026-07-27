@@ -173,7 +173,7 @@ func placementFromProto(placement sessionproto.Placement) (domain.Placement, err
 	case sessionproto.Placement_PLACEMENT_BELOW:
 		return domain.PlacementBelow, nil
 	default:
-		return 0, protocolConversionError(errInvalidProtocolCommand)
+		return 0, errInvalidProtocolCommand
 	}
 }
 
@@ -181,28 +181,20 @@ func moveDestinationFromProto(move *sessionproto.MoveSubtree) (domain.MoveDestin
 	switch destination := move.Destination.(type) {
 	case *sessionproto.MoveSubtree_Relative:
 		if destination.Relative == nil {
-			return nil, protocolConversionError(errInvalidProtocolCommand)
+			return nil, errInvalidProtocolCommand
 		}
 		placement, err := placementFromProto(destination.Relative.Placement)
 		if err != nil {
 			return nil, err
 		}
-		result, err := domain.NewRelativeDestination(domain.ObjectID(destination.Relative.TargetId), placement)
-		if err != nil {
-			return nil, protocolConversionError(err)
-		}
-		return result, nil
+		return domain.NewRelativeDestination(domain.ObjectID(destination.Relative.TargetId), placement)
 	case *sessionproto.MoveSubtree_EmptyScreen:
 		if destination.EmptyScreen == nil {
-			return nil, protocolConversionError(errInvalidProtocolCommand)
+			return nil, errInvalidProtocolCommand
 		}
-		result, err := domain.NewEmptyScreenDestination(domain.ObjectID(destination.EmptyScreen.ScreenId))
-		if err != nil {
-			return nil, protocolConversionError(err)
-		}
-		return result, nil
+		return domain.NewEmptyScreenDestination(domain.ObjectID(destination.EmptyScreen.ScreenId))
 	default:
-		return nil, protocolConversionError(errInvalidProtocolCommand)
+		return nil, errInvalidProtocolCommand
 	}
 }
 
