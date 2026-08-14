@@ -41,5 +41,3 @@ make check
 make test
 make mocks
 ```
-
-The active product specification and stacked roadmap live in the Obsidian project documentation under `projects/nefertty/`.
